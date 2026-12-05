@@ -1,0 +1,7 @@
+Vendor/
+build/
+Payload/
+artifacts/
+Generated/
+*.xcodeproj/
+.DS_Store

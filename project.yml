@@ -1,0 +1,38 @@
+name: TrollVNCReceiver
+options:
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    CODE_SIGNING_ALLOWED: NO
+    CLANG_ENABLE_OBJC_ARC: YES
+    ARCHS: arm64
+targets:
+  TrollVNCReceiver:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: TrollVNC Receiver
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        NSLocalNetworkUsageDescription: Kết nối tới TrollVNC Server của bạn trong mạng Wi-Fi nội bộ.
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIRequiresFullScreen: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: vn.phai.trollvnc.receiver
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/include"
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/Vendor/lib"
+        OTHER_LDFLAGS: ["-lvncclient", "-lssl", "-lcrypto", "-llzo2", "-lturbojpeg", "-lpng18", "-lsasl2", "-lz", "-liconv", "-lresolv"]
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreGraphics.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework

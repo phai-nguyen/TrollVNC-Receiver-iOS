@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import <UIKit/UIKit.h>
+#import <Security/Security.h>
+#import <rfb/rfbclient.h>
+#import <stdatomic.h>
+#import <stdlib.h>
+#import <string.h>
+#import <math.h>
+
+@class VNCSession;
+static char sessionTag;
+@interface VNCSession : NSObject {
+@public
+    uint8_t *_pixels;
+    atomic_bool _cancel;
+    BOOL _framePending;
+    CFTimeInterval _lastFrame;
+}
+@property(nonatomic,copy) NSString *host,*password;
+@property(nonatomic) int port;
+@property(nonatomic,strong) NSMutableArray<NSArray<NSNumber *> *> *events;
+@property(nonatomic,copy) void (^frame)(UIImage *, int, int);
+@property(nonatomic,copy) void (^status)(NSString *, BOOL);
+@property(nonatomic,copy) void (^log)(NSString *);
+- (void)start;
+- (void)stop;
+- (void)pointerX:(int)x y:(int)y mask:(int)mask;
+- (void)key:(uint32_t)key down:(BOOL)down;
+@end
+static VNCSession *owner(rfbClient *cl) { return (__bridge VNCSession *)rfbClientGetClientData(cl, &sessionTag); }
+static char *passwordFor(rfbClient *cl) { return strdup(owner(cl).password.UTF8String ?: ""); }
+static rfbBool allocFB(rfbClient *cl) {
+    VNCSession *s=owner(cl);
+    if (!s || cl->width<1 || cl->height<1 || cl->width>4096 || cl->height>4096) return FALSE;
+    size_t count=(size_t)cl->width*cl->height*4;
+    uint8_t *p=calloc(1,count); if(!p) return FALSE;
+    free(s->_pixels); s->_pixels=p; cl->frameBuffer=p;
+    s.log([NSString stringWithFormat:@"Framebuffer: %d × %d",cl->width,cl->height]);
+    return TRUE;
+}
+static void rectUpdate(rfbClient *cl,int x,int y,int w,int h) { (void)cl;(void)x;(void)y;(void)w;(void)h; }
+static void finishFrame(rfbClient *cl) {
+    VNCSession *s=owner(cl);
+    if(!s || !cl->frameBuffer || atomic_load(&s->_cancel)) return;
+    CFTimeInterval now=CACurrentMediaTime();
+    @synchronized(s) { if(s->_framePending || now-s->_lastFrame<1.0/30.0) return; s->_framePending=YES;s->_lastFrame=now; }
+    int w=cl->width,h=cl->height;
+    NSData *d=[NSData dataWithBytes:cl->frameBuffer length:(size_t)w*h*4];
+    CGDataProviderRef provider=CGDataProviderCreateWithCFData((__bridge CFDataRef)d);
+    CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
+    CGImageRef cg=CGImageCreate(w,h,8,32,(size_t)w*4,cs,kCGBitmapByteOrder32Little|kCGImageAlphaNoneSkipFirst,provider,NULL,false,kCGRenderingIntentDefault);
+    UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;
+    if(cg)CGImageRelease(cg);CGColorSpaceRelease(cs);CGDataProviderRelease(provider);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if(image&&!atomic_load(&s->_cancel))s.frame(image,w,h);
+        @synchronized(s){s->_framePending=NO;}
+    });
+}
+@implementation VNCSession
+- (instancetype)init { if((self=[super init])) { atomic_init(&_cancel,false);_events=[NSMutableArray array]; } return self; }
+- (void)stop { atomic_store(&_cancel,true); }
+- (void)pointerX:(int)x y:(int)y mask:(int)mask {
+    @synchronized(self){
+        if(atomic_load(&_cancel))return;
+        NSArray *last=_events.lastObject;
+        // Only coalesce motion with the same mask; preserve down/up transitions.
+        if(last.count==4 && [last[0] intValue]==0 && [last[3] intValue]==mask && mask==1)
+            [_events removeLastObject];
+        if(_events.count>=256){ [_events removeAllObjects]; [_events addObject:@[@0,@(x),@(y),@0]]; }
+        [_events addObject:@[@0,@(x),@(y),@(mask)]];
+    }
+}
+- (void)key:(uint32_t)key down:(BOOL)down {
+    @synchronized(self){if(!atomic_load(&_cancel)&&_events.count<256)[_events addObject:@[@1,@(key),@(down)]];}
+}
+- (void)start {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool{
+            rfbClient *cl=rfbGetClient(8,3,4);
+            if(!cl){self.status(@"Không thể tạo phiên VNC",NO);return;}
+            rfbClientSetClientData(cl,&sessionTag,(__bridge void *)self);
+            cl->GetPassword=passwordFor;cl->MallocFrameBuffer=allocFB;cl->GotFrameBufferUpdate=rectUpdate;cl->FinishedFrameBufferUpdate=finishFrame;
+            cl->canHandleNewFBSize=TRUE;cl->connectTimeout=8;cl->readTimeout=8;
+            cl->format.bitsPerPixel=32;cl->format.depth=24;cl->format.bigEndian=FALSE;cl->format.trueColour=TRUE;
+            cl->format.redMax=255;cl->format.greenMax=255;cl->format.blueMax=255;cl->format.redShift=16;cl->format.greenShift=8;cl->format.blueShift=0;
+            cl->appData.encodingsString="tight zrle hextile copyrect raw";
+            cl->appData.compressLevel=2;cl->appData.qualityLevel=7;
+            // Require password authentication for this LAN-only baseline.
+            const uint32_t auth[]={rfbVncAuth};SetClientAuthSchemes(cl,auth,1);
+            free(cl->serverHost);cl->serverHost=strdup(self.host.UTF8String);cl->serverPort=self.port;
+            self.log(@"Bắt đầu kết nối RFB (TCP)");
+            if(!rfbInitClient(cl,NULL,NULL)){
+                free(self->_pixels);self->_pixels=NULL;
+                self.status(@"Không kết nối được hoặc xác thực thất bại",NO);return;
+            }
+            if(cl->authScheme!=rfbVncAuth){rfbClientCleanup(cl);free(self->_pixels);self->_pixels=NULL;self.status(@"Máy chủ không dùng xác thực VNC yêu cầu",NO);return;}
+            self.status(@"Đã kết nối",YES);
+            BOOL ok=YES;
+            while(!atomic_load(&self->_cancel)&&ok){
+                @autoreleasepool {
+                    NSArray *batch;
+                    @synchronized(self){batch=[self.events copy];[self.events removeAllObjects];}
+                    for(NSArray *e in batch){
+                        if(atomic_load(&self->_cancel))break;
+                        if([e[0] intValue]==0){
+                            int x=MAX(0,MIN(cl->width-1,[e[1] intValue])),y=MAX(0,MIN(cl->height-1,[e[2] intValue]));
+                            if(!SendPointerEvent(cl,x,y,[e[3] intValue])){ok=NO;break;}
+                        }else if(!SendKeyEvent(cl,[e[1] unsignedIntValue],[e[2] boolValue])){ok=NO;break;}
+                    }
+                    if(!ok)break;
+                    int n=WaitForMessage(cl,12000);
+                    if(n<0||(n>0&&!HandleRFBServerMessage(cl)))ok=NO;
+                }
+            }
+            if(ok)SendPointerEvent(cl,0,0,0);
+            rfbClientCleanup(cl);free(self->_pixels);self->_pixels=NULL;
+            self.status(atomic_load(&self->_cancel)?@"Đã ngắt kết nối":@"Mất kết nối",NO);
+        }
+    });
+}
+@end
+
+@interface RemoteCanvas : UIView
+@property(nonatomic,strong) UIImage *image;
+@property(nonatomic) int pixelW,pixelH;
+@property(nonatomic,copy) void (^pointer)(int,int,int);
+@property(nonatomic) BOOL viewOnly,active;
+@property(nonatomic,weak) UITouch *primary;
+@property(nonatomic) CGPoint lastPixel;
+- (void)releaseTouch;
+@end
+@implementation RemoteCanvas
+- (CGRect)imageRect {
+    if(_pixelW<=0||_pixelH<=0)return CGRectZero;
+    CGFloat f=MIN(self.bounds.size.width/_pixelW,self.bounds.size.height/_pixelH);
+    CGSize z=CGSizeMake(_pixelW*f,_pixelH*f);
+    return CGRectMake((self.bounds.size.width-z.width)/2,(self.bounds.size.height-z.height)/2,z.width,z.height);
+}
+- (void)setImage:(UIImage *)image {_image=image;[self setNeedsDisplay];}
+- (void)layoutSubviews {[super layoutSubviews];[self setNeedsDisplay];}
+- (void)drawRect:(CGRect)rect { [[UIColor blackColor]setFill];UIRectFill(rect);[_image drawInRect:[self imageRect]]; }
+- (void)sendTouch:(UITouch *)t mask:(int)mask {
+    CGRect r=[self imageRect];if(CGRectIsEmpty(r)||!_pointer)return;
+    CGPoint p=[t locationInView:self];
+    int x=MAX(0,MIN(_pixelW-1,(int)((p.x-r.origin.x)*_pixelW/r.size.width)));
+    int y=MAX(0,MIN(_pixelH-1,(int)((p.y-r.origin.y)*_pixelH/r.size.height)));
+    _lastPixel=CGPointMake(x,y);_pointer(x,y,mask);
+}
+- (void)touchesBegan:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e {
+    if(_viewOnly||_active||!_image)return;UITouch *p=t.anyObject;
+    if(!CGRectContainsPoint([self imageRect],[p locationInView:self]))return;
+    _primary=p;_active=YES;[self sendTouch:p mask:1];
+}
+- (void)touchesMoved:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e {if(_active&&[t containsObject:_primary])[self sendTouch:_primary mask:1];}
+- (void)touchesEnded:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e {if(_active&&[t containsObject:_primary]){[self sendTouch:_primary mask:0];_active=NO;_primary=nil;}}
+- (void)touchesCancelled:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e {[self releaseTouch];}
+- (void)releaseTouch {if(_active&&_pointer)_pointer((int)_lastPixel.x,(int)_lastPixel.y,0);_active=NO;_primary=nil;}
+@end
+
+static UIColor *accent(void){return [UIColor colorWithRed:.27 green:.83 blue:.78 alpha:1];}
+static UILabel *label(NSString *s,CGFloat size,BOOL bold){UILabel*l=[UILabel new];l.text=s;l.font=bold?[UIFont boldSystemFontOfSize:size]:[UIFont systemFontOfSize:size];l.textColor=UIColor.labelColor;l.numberOfLines=0;return l;}
+static UIStackView *stack(NSArray *v,CGFloat space){UIStackView*s=[[UIStackView alloc]initWithArrangedSubviews:v];s.axis=UILayoutConstraintAxisVertical;s.spacing=space;s.translatesAutoresizingMaskIntoConstraints=NO;return s;}
+static UIButton *button(NSString *title,id target,SEL sel){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];UIButtonConfiguration*c=[UIButtonConfiguration filledButtonConfiguration];c.title=title;c.baseBackgroundColor=accent();c.baseForegroundColor=UIColor.blackColor;c.cornerStyle=UIButtonConfigurationCornerStyleLarge;b.configuration=c;[b.heightAnchor constraintGreaterThanOrEqualToConstant:46].active=YES;[b addTarget:target action:sel forControlEvents:UIControlEventTouchUpInside];return b;}
+static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UITextField*t=[UITextField new];t.borderStyle=UITextBorderStyleRoundedRect;t.placeholder=placeholder;t.text=value;t.secureTextEntry=secret;t.autocapitalizationType=UITextAutocapitalizationTypeNone;t.autocorrectionType=UITextAutocorrectionTypeNo;t.clearButtonMode=UITextFieldViewModeWhileEditing;[t.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return t;}
+@interface MainController : UITabBarController <UITextFieldDelegate>
+@property(nonatomic,strong) UITextField *hostField,*portField,*passwordField;
+@property(nonatomic,strong) UILabel *connectionState,*viewerState;
+@property(nonatomic,strong) RemoteCanvas *canvas;
+@property(nonatomic,strong) UITextView *logs;
+@property(nonatomic,strong) VNCSession *session;
+@property(nonatomic,strong) UIViewController *viewer,*connection,*logVC,*settingsVC;
+@property(nonatomic,strong) UIStackView *viewerBar;
+@property(nonatomic,strong) NSMutableArray<NSString*> *entries;
+@property(nonatomic) BOOL connected,full,viewOnly;
+@property(nonatomic,strong) UIButton *connectButton;
+@end
+@implementation MainController
+- (void)viewDidLoad{
+    [super viewDidLoad];self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;self.view.tintColor=accent();self.tabBar.tintColor=accent();_entries=[NSMutableArray array];
+    [self makeConnection];[self makeViewer];[self makeLogs];[self makeSettings];
+    self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
+    [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
+    [self addLog:@"Receiver v0.1.0 · RFB native · LAN"];
+}
+- (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
+    UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
+}
+- (void)scroll:(UIStackView*)s in:(UIViewController*)vc {
+    UIScrollView *sc=[UIScrollView new];sc.translatesAutoresizingMaskIntoConstraints=NO;sc.keyboardDismissMode=UIScrollViewKeyboardDismissModeOnDrag;[vc.view addSubview:sc];[sc addSubview:s];
+    UILayoutGuide*g=vc.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[sc.topAnchor constraintEqualToAnchor:g.topAnchor],[sc.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],[sc.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[sc.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],[s.topAnchor constraintEqualToAnchor:sc.contentLayoutGuide.topAnchor constant:20],[s.bottomAnchor constraintEqualToAnchor:sc.contentLayoutGuide.bottomAnchor constant:-20],[s.leadingAnchor constraintEqualToAnchor:sc.contentLayoutGuide.leadingAnchor constant:20],[s.trailingAnchor constraintEqualToAnchor:sc.contentLayoutGuide.trailingAnchor constant:-20],[s.widthAnchor constraintEqualToAnchor:sc.frameLayoutGuide.widthAnchor constant:-40]]];
+}
+- (void)makeConnection{
+    _connection=[self page:@"Kết nối" icon:@"link"];
+    _hostField=field(@"Địa chỉ IP máy chủ",[[NSUserDefaults standardUserDefaults]stringForKey:@"host"]?:@"192.168.43.182",NO);
+    _portField=field(@"5901",[[NSUserDefaults standardUserDefaults]stringForKey:@"port"]?:@"5901",NO);_portField.keyboardType=UIKeyboardTypeNumberPad;
+    _passwordField=field(@"Mật khẩu VNC (tối đa 8 ký tự)",@"",YES);
+    _connectionState=label(@"Chưa kết nối",15,YES);_connectionState.textColor=accent();
+    _connectButton=button(@"Kết nối",self,@selector(connect));
+    UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),label(@"iPhone 8 Plus · RFB trực tiếp",15,NO),_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.1.0 · Native RFB",12,NO)],13) in:_connection];
+}
+- (void)makeViewer{
+    _viewer=[self page:@"Điều khiển" icon:@"display"];
+    _canvas=[RemoteCanvas new];_canvas.backgroundColor=UIColor.blackColor;_canvas.translatesAutoresizingMaskIntoConstraints=NO;_canvas.contentMode=UIViewContentModeRedraw;_canvas.multipleTouchEnabled=NO;
+    __weak typeof(self)weak=self;_canvas.pointer=^(int x,int y,int m){[weak.session pointerX:x y:y mask:m];};
+    _viewerState=label(@"Chưa kết nối · Vừa màn hình",13,YES);_viewerState.textAlignment=NSTextAlignmentCenter;
+    UIButton *keyboard=button(@"Bàn phím",self,@selector(showKeyboard)),*full=button(@"Toàn màn",self,@selector(toggleFull)),*stop=button(@"Ngắt",self,@selector(disconnect));
+    UIStackView*actions=[[UIStackView alloc]initWithArrangedSubviews:@[keyboard,full,stop]];actions.axis=UILayoutConstraintAxisHorizontal;actions.distribution=UIStackViewDistributionFillEqually;actions.spacing=8;
+    _viewerBar=stack(@[_viewerState,actions],8);
+    UIView *v=_viewer.view;[v addSubview:_canvas];[v addSubview:_viewerBar];UILayoutGuide*g=v.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[_canvas.topAnchor constraintEqualToAnchor:g.topAnchor],[_canvas.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],[_canvas.trailingAnchor constraintEqualToAnchor:v.trailingAnchor],[_canvas.bottomAnchor constraintEqualToAnchor:_viewerBar.topAnchor constant:-4],[_viewerBar.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:8],[_viewerBar.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-8],[_viewerBar.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-8]]];
+    // Keep one compact exit button in fullscreen; no cropping or zoom.
+    UIButton *exit=[UIButton buttonWithType:UIButtonTypeSystem];exit.translatesAutoresizingMaskIntoConstraints=NO;[exit setImage:[UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left"] forState:UIControlStateNormal];exit.backgroundColor=[UIColor colorWithWhite:0 alpha:.65];exit.layer.cornerRadius=20;exit.tag=901;exit.hidden=YES;[exit addTarget:self action:@selector(toggleFull) forControlEvents:UIControlEventTouchUpInside];[v addSubview:exit];[NSLayoutConstraint activateConstraints:@[[exit.topAnchor constraintEqualToAnchor:g.topAnchor constant:5],[exit.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-8],[exit.widthAnchor constraintEqualToConstant:42],[exit.heightAnchor constraintEqualToConstant:42]]];
+}
+- (void)makeLogs{
+    _logVC=[self page:@"Nhật ký" icon:@"doc.text"];_logs=[UITextView new];_logs.editable=NO;_logs.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];_logs.backgroundColor=UIColor.secondarySystemBackgroundColor;_logs.translatesAutoresizingMaskIntoConstraints=NO;
+    UIStackView*s=stack(@[label(@"Nhật ký",28,YES),button(@"Xuất nhật ký TXT",self,@selector(exportLog)),_logs],10);[_logVC.view addSubview:s];UILayoutGuide*g=_logVC.view.safeAreaLayoutGuide;[NSLayoutConstraint activateConstraints:@[[s.topAnchor constraintEqualToAnchor:g.topAnchor constant:14],[s.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-10],[s.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:14],[s.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-14]]];
+}
+- (void)makeSettings{
+    _settingsVC=[self page:@"Cài đặt" icon:@"gearshape"];UISwitch *sw=[UISwitch new];[sw addTarget:self action:@selector(viewOnlyChanged:) forControlEvents:UIControlEventValueChanged];UIStackView*row=[[UIStackView alloc]initWithArrangedSubviews:@[label(@"Chỉ xem (không điều khiển)",16,YES),sw]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentCenter;row.distribution=UIStackViewDistributionEqualSpacing;
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.1.0\nRFB native · LibVNCClient\nKhông có H.264/H.265 trong bản này.",14,NO)],20) in:_settingsVC];
+}
+- (void)viewOnlyChanged:(UISwitch*)sw{[_canvas releaseTouch];_canvas.viewOnly=sw.on;[self addLog:sw.on?@"Chế độ chỉ xem":@"Chế độ điều khiển"];}
+- (void)addLog:(NSString*)message{
+    if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{[self addLog:message];});return;}
+    NSDateFormatter*f=[NSDateFormatter new];f.dateFormat=@"HH:mm:ss.SSS";[_entries addObject:[NSString stringWithFormat:@"[%@] %@",[f stringFromDate:NSDate.date],message]];if(_entries.count>500)[_entries removeObjectAtIndex:0];_logs.text=[_entries componentsJoinedByString:@"\n"];if(_logs.text.length)[_logs scrollRangeToVisible:NSMakeRange(_logs.text.length-1,1)];
+}
+- (void)connect{
+    [self.view endEditing:YES];if(_session){[self disconnect];return;}
+    NSString*host=[_hostField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];int port=_portField.text.intValue;NSString*pw=_passwordField.text?:@"";
+    if(!host.length||port<1||port>65535||!pw.length||[pw lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>8){[self addLog:@"IP/cổng/mật khẩu không hợp lệ"];_connectionState.text=@"Kiểm tra IP, cổng và mật khẩu (1–8 byte)";return;}
+    [[NSUserDefaults standardUserDefaults]setObject:host forKey:@"host"];[[NSUserDefaults standardUserDefaults]setObject:@(port).stringValue forKey:@"port"];
+    VNCSession*s=[VNCSession new];s.host=host;s.port=port;s.password=pw;_session=s;_connectionState.text=@"Đang kết nối…";[_connectButton setTitle:@"Ngắt kết nối" forState:UIControlStateNormal];[self addLog:[NSString stringWithFormat:@"Kết nối %@:%d",host,port]];
+    __weak typeof(self)weak=self;__weak VNCSession*weakSession=s;
+    s.log=^(NSString*m){[weak addLog:m];};
+    s.status=^(NSString*m,BOOL ok){dispatch_async(dispatch_get_main_queue(),^{MainController*me=weak; if(!me||me.session!=weakSession)return;me.connected=ok;me.connectionState.text=m;me.viewerState.text=m;[me addLog:m];if(ok){me.selectedIndex=1;}else{me.session=nil;me.canvas.image=nil;me.canvas.pixelW=me.canvas.pixelH=0;UIButtonConfiguration*c=me.connectButton.configuration;c.title=@"Kết nối";me.connectButton.configuration=c;}});};
+    s.frame=^(UIImage*im,int w,int h){MainController*me=weak;if(!me||me.session!=weakSession)return;if(me.canvas.pixelW!=w||me.canvas.pixelH!=h){[me.canvas releaseTouch];me.canvas.pixelW=w;me.canvas.pixelH=h;}me.canvas.image=im;me.viewerState.text=[NSString stringWithFormat:@"Đã kết nối · %d × %d",w,h];};
+    UIButtonConfiguration*c=_connectButton.configuration;c.title=@"Ngắt kết nối";_connectButton.configuration=c;[s start];
+}
+- (void)disconnect{[_canvas releaseTouch];[_session stop];_connectionState.text=@"Đang ngắt…";[self addLog:@"Yêu cầu ngắt kết nối"];}
+- (void)backgrounded{[_canvas releaseTouch];}
+- (void)toggleFull{
+    _full=!_full;[_canvas releaseTouch];_viewerBar.hidden=_full;self.tabBar.hidden=_full;[_viewer.view viewWithTag:901].hidden=!_full;
+    // Collapse arranged contents while retaining bottom constraint.
+    for(UIView*v in _viewerBar.arrangedSubviews)v.hidden=_full;
+    [self setNeedsStatusBarAppearanceUpdate];[self setNeedsUpdateOfHomeIndicatorAutoHidden];[self.view setNeedsLayout];
+}
+- (BOOL)prefersStatusBarHidden{return _full;}
+- (BOOL)prefersHomeIndicatorAutoHidden{return _full;}
+- (void)showKeyboard{
+    if(!_connected||_canvas.viewOnly)return;
+    UIAlertController*a=[UIAlertController alertControllerWithTitle:@"Gửi văn bản" message:@"Nhập văn bản rồi nhấn Gửi. Bản đầu tiên hỗ trợ ký tự qua RFB KeyEvent; bộ gõ Unicode còn cần thử nghiệm." preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField*t){t.placeholder=@"Văn bản";t.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self)weak=self;
+    [a addAction:[UIAlertAction actionWithTitle:@"Gửi" style:UIAlertActionStyleDefault handler:^(UIAlertAction*x){NSString*t=a.textFields.firstObject.text?:@"";NSUInteger n=MIN(t.length,100);for(NSUInteger i=0;i<n;i++){unichar u=[t characterAtIndex:i];if(u>=0xD800&&u<=0xDFFF)continue;uint32_t key=u==10?0xff0d:u<=255?u:(0x01000000|u);[weak.session key:key down:YES];[weak.session key:key down:NO];}[weak addLog:@"Đã gửi văn bản (không ghi nội dung)"];}]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)exportLog{
+    NSString*name=[NSString stringWithFormat:@"TrollVNC-Receiver-%lld.txt",(long long)NSDate.date.timeIntervalSince1970];NSURL*u=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name]];NSError*e=nil;
+    if(![[_entries componentsJoinedByString:@"\n"] writeToURL:u atomically:YES encoding:NSUTF8StringEncoding error:&e]){[self addLog:@"Không thể xuất nhật ký"];return;}
+    UIActivityViewController*a=[[UIActivityViewController alloc]initWithActivityItems:@[u] applicationActivities:nil];[self presentViewController:a animated:YES completion:nil];
+}
+@end
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@end
+@implementation AppDelegate
+- (BOOL)application:(UIApplication*)app didFinishLaunchingWithOptions:(NSDictionary*)opts{
+    self.window=[[UIWindow alloc]initWithFrame:UIScreen.mainScreen.bounds];self.window.rootViewController=[MainController new];[self.window makeKeyAndVisible];return YES;
+}
+@end
+int main(int argc,char*argv[]){@autoreleasepool{return UIApplicationMain(argc,argv,nil,NSStringFromClass(AppDelegate.class));}}
