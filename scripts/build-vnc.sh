@@ -5,7 +5,7 @@ cd "$root"
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 test -f Vendor/include/jpeg/jpeglib.h
 test -f Vendor/lib/libjpeg.a
-xcrun lipo -verify_arch arm64 Vendor/lib/libjpeg.a
+xcrun lipo Vendor/lib/libjpeg.a -verify_arch arm64
 cmake -S VNCSource -B build-vnc \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.10 \
   -DCMAKE_SYSTEM_NAME=iOS \
@@ -32,7 +32,7 @@ if grep -E '^#define LIBVNCSERVER_HAVE_SASL([[:space:]]|$)' "$config"; then
 fi
 cmake --build build-vnc --target vncclient --parallel 4
 test -f build-vnc/libvncclient.a
-xcrun lipo -verify_arch arm64 build-vnc/libvncclient.a
+xcrun lipo build-vnc/libvncclient.a -verify_arch arm64
 xcrun nm -u build-vnc/libvncclient.a > diagnostics/vnc-symbols.txt
 if grep -E ' _sasl_|_sasl[A-Za-z0-9]+_plug_init' diagnostics/vnc-symbols.txt; then
   echo "Unexpected SASL symbol" >&2

@@ -1,4 +1,4 @@
-# TrollVNC Receiver iOS v0.1.1
+# TrollVNC Receiver iOS v0.1.2
 
 Native UIKit RFB viewer for your own TrollVNC V7 server over trusted LAN. Target: iPhone 12 Pro Max, iOS 18.7 (deployment target iOS 15.0). No jailbreak or privileged entitlement is required by the receiver. Install the unsigned IPA using your normal authorized signing method.
 
@@ -7,7 +7,7 @@ Native UIKit RFB viewer for your own TrollVNC V7 server over trusted LAN. Target
 - LibVNCClient, aspect-fit framebuffer, resize support, portrait/landscape.
 - Single-touch down/move/up, view-only mode, text via KeyEvent (Unicode not yet verified).
 - Vietnamese UIKit tabs: connection, viewer, diagnostics, settings; manual reconnect; TXT export.
-- No automatic background reconnect, Home/Lock mapping, H.264, HEVC, Bonjour discovery or multi-touch in v0.1.1.
+- No automatic background reconnect, Home/Lock mapping, H.264, HEVC, Bonjour discovery or multi-touch in v0.1.2.
 
 ## Security
 Classic RFB is not encrypted. Use only a trusted local network and a password-protected server; never expose the port publicly. The app does not log passwords or typed content. The address and port are stored locally; the password is not.
