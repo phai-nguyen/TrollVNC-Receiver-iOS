@@ -5,3 +5,5 @@ artifacts/
 Generated/
 *.xcodeproj/
 .DS_Store
+VNCSource/
+build-vnc/

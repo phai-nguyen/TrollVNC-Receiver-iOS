@@ -21,12 +21,24 @@ jobs:
           ref: 4c56415787f9a8d303161d833b36135e0cdc08ae
           path: Vendor
           persist-credentials: false
+      - name: Fetch LibVNCServer source
+        uses: actions/checkout@v4
+        with:
+          repository: LibVNC/libvncserver
+          ref: 9b54b1ec32731bd23158ca014dc18014db4194c3
+          path: VNCSource
+          persist-credentials: false
+      - name: Compile LibVNCClient ARM64 without SASL
+        run: |
+          set -o pipefail
+          mkdir -p diagnostics
+          bash scripts/build-vnc.sh 2>&1 | tee diagnostics/libvncclient.log
       - name: Prepare build
         run: |
           mkdir -p diagnostics
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          file Vendor/lib/libvncclient.a
+          file build-vnc/libvncclient.a
           brew install xcodegen
           xcodegen generate
       - name: Build unsigned app
@@ -41,12 +53,12 @@ jobs:
           plutil -lint "$app/Info.plist"
           file "$app/TrollVNCReceiver"
           xcrun lipo -verify_arch arm64 "$app/TrollVNCReceiver"
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.1.0.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.1.0.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.1.1.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.1.1.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.1.0
+          name: TrollVNC-Receiver-v0.1.1
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
