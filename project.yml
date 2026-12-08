@@ -17,8 +17,8 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: TrollVNC Receiver
-        CFBundleShortVersionString: "0.1.2"
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: "0.1.3"
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: Kết nối tới TrollVNC Server của bạn trong mạng Wi-Fi nội bộ.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
@@ -36,3 +36,8 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CoreImage.framework

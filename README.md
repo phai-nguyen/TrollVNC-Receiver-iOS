@@ -17,3 +17,8 @@ GitHub Actions uses Xcode 16.4 and XcodeGen. LibVNCClient 0.9.15 is rebuilt from
 
 ## License and third-party source
 GPL-2.0-or-later for the receiver source; see COPYING. Linked dependencies retain their respective licenses. TrollVNC (OwnGoal Studio / 82Flex and contributors) source and vendored libraries: https://github.com/phai-nguyen/TrollVNC-ios/tree/4c56415787f9a8d303161d833b36135e0cdc08ae . LibVNCClient: https://github.com/LibVNC/libvncserver . Exact provenance/build configuration of the vendored binary libraries requires verification before distributing externally. This is a development build for testing.
+
+
+## v0.1.3 — H.264 Decoder Probe
+
+Offline synthetic fixture generated in CI with FFmpeg/libx264: 120 frames, 628x1116, 30 FPS, AVC Baseline, no B-frames, target 3 Mbps. In Settings, disconnect RFB and tap Kiểm thử giải mã H.264. AVAssetReader reads compressed samples, VTDecompressionSession decodes to NV12, logs SPS/PPS, output count, dimensions, decode time, throughput and whole-process CPU; displays only the last frame after measurement. PASS requires 120/120 valid decoded frames at expected dimensions and SPS/PPS. Throughput is unpaced offline decoding, not live FPS. VTIsHardwareDecodeSupported reports device capability only; hardwareActive=unknown because no per-session public hardware property is available on iOS. No new network protocol or audio; keep Server V8.2 and native RFB baseline. Export TXT from Nhật ký. CI package checks bundled fixture before IPA packaging. Runtime test still required.

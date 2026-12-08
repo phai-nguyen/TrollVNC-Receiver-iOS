@@ -162,6 +162,8 @@ static UILabel *label(NSString *s,CGFloat size,BOOL bold){UILabel*l=[UILabel new
 static UIStackView *stack(NSArray *v,CGFloat space){UIStackView*s=[[UIStackView alloc]initWithArrangedSubviews:v];s.axis=UILayoutConstraintAxisVertical;s.spacing=space;s.translatesAutoresizingMaskIntoConstraints=NO;return s;}
 static UIButton *button(NSString *title,id target,SEL sel){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];UIButtonConfiguration*c=[UIButtonConfiguration filledButtonConfiguration];c.title=title;c.baseBackgroundColor=accent();c.baseForegroundColor=UIColor.blackColor;c.cornerStyle=UIButtonConfigurationCornerStyleLarge;b.configuration=c;[b.heightAnchor constraintGreaterThanOrEqualToConstant:46].active=YES;[b addTarget:target action:sel forControlEvents:UIControlEventTouchUpInside];return b;}
 static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UITextField*t=[UITextField new];t.borderStyle=UITextBorderStyleRoundedRect;t.placeholder=placeholder;t.text=value;t.secureTextEntry=secret;t.autocapitalizationType=UITextAutocapitalizationTypeNone;t.autocorrectionType=UITextAutocorrectionTypeNo;t.clearButtonMode=UITextFieldViewModeWhileEditing;[t.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return t;}
+#import "H264DecoderProbe.h"
+
 @interface MainController : UITabBarController <UITextFieldDelegate>
 @property(nonatomic,strong) UITextField *hostField,*portField,*passwordField;
 @property(nonatomic,strong) UILabel *connectionState,*viewerState;
@@ -172,7 +174,10 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
 @property(nonatomic,strong) UIStackView *viewerBar;
 @property(nonatomic,strong) NSMutableArray<NSString*> *entries;
 @property(nonatomic) BOOL connected,full,viewOnly;
-@property(nonatomic,strong) UIButton *connectButton;
+@property(nonatomic,strong) UIButton *connectButton,*probeButton;
+@property(nonatomic,strong) UILabel *probeState;
+@property(nonatomic,strong) UIImageView *probePreview;
+@property(nonatomic) BOOL probeRunning;
 @end
 @implementation MainController
 - (void)viewDidLoad{
@@ -180,7 +185,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     [self makeConnection];[self makeViewer];[self makeLogs];[self makeSettings];
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.1.2 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.1.3 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -198,7 +203,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     _connectionState=label(@"Chưa kết nối",15,YES);_connectionState.textColor=accent();
     _connectButton=button(@"Kết nối",self,@selector(connect));
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),label(@"iPhone 8 Plus · RFB trực tiếp",15,NO),_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.1.2 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),label(@"iPhone 8 Plus · RFB trực tiếp",15,NO),_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.1.3 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -219,7 +224,24 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
 }
 - (void)makeSettings{
     _settingsVC=[self page:@"Cài đặt" icon:@"gearshape"];UISwitch *sw=[UISwitch new];[sw addTarget:self action:@selector(viewOnlyChanged:) forControlEvents:UIControlEventValueChanged];UIStackView*row=[[UIStackView alloc]initWithArrangedSubviews:@[label(@"Chỉ xem (không điều khiển)",16,YES),sw]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentCenter;row.distribution=UIStackViewDistributionEqualSpacing;
-    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.1.2\nRFB native · LibVNCClient\nKhông có H.264/H.265 trong bản này.",14,NO)],20) in:_settingsVC];
+    _probeButton=button(@"Kiểm thử giải mã H.264",self,@selector(runDecoderProbe));
+    _probeState=label(@"Chưa kiểm thử · 120 khung mẫu",14,NO);
+    _probePreview=[UIImageView new];_probePreview.contentMode=UIViewContentModeScaleAspectFit;_probePreview.backgroundColor=UIColor.blackColor;
+    [_probePreview.heightAnchor constraintEqualToConstant:240].active=YES;_probePreview.hidden=YES;
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"H.264 Decoder Probe",20,YES),label(@"Giải mã video mẫu offline bằng VideoToolbox. Không cần Server; ngắt RFB trước khi thử.",14,NO),_probeButton,_probeState,_probePreview,label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.1.3\nRFB native · LibVNCClient\nH.264 Decoder Probe offline · Chưa nhận luồng H.264/H.265 qua mạng.",14,NO)],20) in:_settingsVC];
+}
+- (void)runDecoderProbe {
+    if (_probeRunning) return;
+    if (_session) { _probeState.text=@"Ngắt kết nối RFB trước khi kiểm thử."; return; }
+    _probeRunning=YES;_probeButton.enabled=NO;_connectButton.enabled=NO;
+    _probeState.text=@"Đang giải mã video mẫu…";_probePreview.hidden=YES;_probePreview.image=nil;
+    __weak typeof(self) weak=self;
+    TVRunH264DecoderProbe(^(NSString *line){[weak addLog:line];},^(BOOL pass,NSString *summary,UIImage *preview){
+        MainController *me=weak;if(!me)return;
+        me.probeRunning=NO;me.probeButton.enabled=YES;me.connectButton.enabled=YES;
+        me.probeState.text=summary;me.probePreview.image=preview;me.probePreview.hidden=(preview==nil);
+        [me addLog:pass?@"Decoder Probe: PASS":@"Decoder Probe: FAIL"];
+    });
 }
 - (void)viewOnlyChanged:(UISwitch*)sw{[_canvas releaseTouch];_canvas.viewOnly=sw.on;[self addLog:sw.on?@"Chế độ chỉ xem":@"Chế độ điều khiển"];}
 - (void)addLog:(NSString*)message{
@@ -227,6 +249,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     NSDateFormatter*f=[NSDateFormatter new];f.dateFormat=@"HH:mm:ss.SSS";[_entries addObject:[NSString stringWithFormat:@"[%@] %@",[f stringFromDate:NSDate.date],message]];if(_entries.count>500)[_entries removeObjectAtIndex:0];_logs.text=[_entries componentsJoinedByString:@"\n"];if(_logs.text.length)[_logs scrollRangeToVisible:NSMakeRange(_logs.text.length-1,1)];
 }
 - (void)connect{
+    if(_probeRunning)return;
     [self.view endEditing:YES];if(_session){[self disconnect];return;}
     NSString*host=[_hostField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];int port=_portField.text.intValue;NSString*pw=_passwordField.text?:@"";
     if(!host.length||port<1||port>65535||!pw.length||[pw lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>8){[self addLog:@"IP/cổng/mật khẩu không hợp lệ"];_connectionState.text=@"Kiểm tra IP, cổng và mật khẩu (1–8 byte)";return;}
