@@ -17,9 +17,10 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: TrollVNC Receiver
-        CFBundleShortVersionString: "0.1.4"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "0.1.5"
+        CFBundleVersion: "6"
         UILaunchScreen: {}
+        NSBonjourServices: ["_tvnc-v9-probe._tcp"]
         NSLocalNetworkUsageDescription: Kết nối tới TrollVNC Server của bạn trong mạng Wi-Fi nội bộ.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIRequiresFullScreen: true
@@ -41,3 +42,4 @@ targets:
       - sdk: CoreVideo.framework
       - sdk: VideoToolbox.framework
       - sdk: CoreImage.framework
+      - sdk: MultipeerConnectivity.framework
