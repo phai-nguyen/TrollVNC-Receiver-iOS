@@ -42,3 +42,8 @@ Settings → Nhận chia sẻ ứng dụng V9-L. Separate service tvnc-v9-live, 
 ## v0.2.1 — V9-L.1 foreground optimization
 
 Requires Sender V9-L.1 (new service tvnc-v9-live1). 600 frames, sender stops at 60s. Receiver continues explicit local approval, one selected peer, required encryption, stop on background or disconnect. No new screen scope or input path. Adds receive FPS sampled over ~1 second, steady FPS separate from startup-inclusive FPS, render enqueue timing (not actual presentation latency), large preview toggle retaining stop and close controls, suppress duplicate partial summaries. RFB and synthetic V9-P unchanged. The sender's serial codec worker and bounded pixel buffer pool are being benchmarked; stop-and-wait ACK remains, so no performance improvement is claimed without device tests. Prior V9-L and v0.2.0 downloadable from their original runs.
+
+
+## v0.2.2 — V9-L.2 local benchmark and fullscreen preview
+
+New service tvnc-v9-live2; requires V9-L.2 sender. Validate 15 or 30 target FPS in config and use matching sample timing. Existing 600-frame cap and sender 60s limit, explicit local approval and required encryption unchanged. Fullscreen moves the same preview layer into safe-area overlay with always-present stop/exit buttons. Cached image format is reused only if matching pixel buffer. Log local ACK sendData call duration, not network latency. Receive FPS still not physical display FPS. Existing RFB, offline probe and V9-P retained. No expanded capture scope or input path. Build/device tests pending.
