@@ -47,3 +47,8 @@ Requires Sender V9-L.1 (new service tvnc-v9-live1). 600 frames, sender stops at 
 ## v0.2.2 — V9-L.2 local benchmark and fullscreen preview
 
 New service tvnc-v9-live2; requires V9-L.2 sender. Validate 15 or 30 target FPS in config and use matching sample timing. Existing 600-frame cap and sender 60s limit, explicit local approval and required encryption unchanged. Fullscreen moves the same preview layer into safe-area overlay with always-present stop/exit buttons. Cached image format is reused only if matching pixel buffer. Log local ACK sendData call duration, not network latency. Receive FPS still not physical display FPS. Existing RFB, offline probe and V9-P retained. No expanded capture scope or input path. Build/device tests pending.
+
+
+## v0.3.0 — Unified codec lab, stage 1
+
+RFB connection, authentication, rendering and input behavior remain unchanged. Settings now groups the existing H.264 offline decoder and new bounded BGRA synthetic memory-copy test under V10 video diagnostics. Both write to the existing TXT log. Raw test uses the same color-band generation as the sender lab; AVC fixture is independently generated and is not an exact encode/decode pairing. Raw bytes and copy timings are not RFB network bandwidth or end-to-end latency. Existing V9-P and V9-L.2 diagnostic entries remain. No new network negotiation or capture scope; no H.264 transport changes. Build and device validation pending.
