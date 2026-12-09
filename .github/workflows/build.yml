@@ -57,15 +57,17 @@ jobs:
           app=Payload/TrollVNCReceiver.app
           plutil -lint "$app/Info.plist"
           test -s "$app/h264-probe.mp4"
+          test -s "$app/h264-probe.avcpack"
+          shasum -a 256 "$app/h264-probe.avcpack" | tee diagnostics/avcpack-sha256.txt
           shasum -a 256 "$app/h264-probe.mp4" | tee diagnostics/fixture-sha256.txt
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.1.3.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.1.3.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.1.4.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.1.4.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.1.3
+          name: TrollVNC-Receiver-v0.1.4
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

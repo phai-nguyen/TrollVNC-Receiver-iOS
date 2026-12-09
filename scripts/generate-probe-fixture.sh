@@ -10,3 +10,11 @@ ffmpeg -hide_banner -loglevel warning -y \
 ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile,width,height,avg_frame_rate,nb_frames -of default=noprint_wrappers=1 "$out"
 test "$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$out")" = h264
 test "$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 "$out")" = 120
+
+# Annex B conversion with one AUD per access unit, then length-prefixed AVC samples.
+raw="$(mktemp)"
+trap 'rm -f "$raw"' EXIT
+ffmpeg -hide_banner -loglevel error -y -i "$out" -map 0:v:0 -c:v copy \
+  -bsf:v h264_mp4toannexb,h264_metadata=aud=insert -f h264 "$raw"
+python3 scripts/pack-probe-fixture.py "$raw" Sources/Resources/h264-probe.avcpack
+test -s Sources/Resources/h264-probe.avcpack
