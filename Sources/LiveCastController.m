@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <time.h>
 
-static NSString *const Service=@"tvnc-v9-live";
+static NSString *const Service=@"tvnc-v9-live1";
 static uint64_t nowNs(void){return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);}
 static BOOL get32(NSData *d,NSUInteger *p,uint32_t *n){
     if(*p>d.length||d.length-*p<4)return NO;
@@ -62,6 +62,14 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
 @property(nonatomic,strong) UITextView *logView;
 @property(nonatomic,strong) UIButton *listenButton;
 @property(nonatomic,strong) LiveCastPreview *preview;
+@property(nonatomic,strong) UILabel *fpsLabel;
+@property(nonatomic,strong) UIButton *fullscreenButton;
+@property(nonatomic,strong) NSArray<UIView *> *compactOnly;
+@property(nonatomic,strong) NSLayoutConstraint *normalHeight,*largeHeight;
+@property(nonatomic) BOOL large,partialLogged;
+@property(nonatomic) NSTimeInterval firstFrameAt,lastFPSAt;
+@property(nonatomic) unsigned lastFPSCount;
+@property(nonatomic) double renderSum,renderMax;
 @property(nonatomic) BOOL listening,complete,closing;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) uint32_t expected;
@@ -85,27 +93,38 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
 }
 - (void)viewDidLoad{
     [super viewDidLoad];self.view.backgroundColor=UIColor.systemBackgroundColor;
-    UILabel *title=[UILabel new];title.text=@"V9-L · Nhận Live Cast";title.font=[UIFont boldSystemFontOfSize:26];title.numberOfLines=0;
-    UILabel *note=[UILabel new];note.text=@"Chỉ nhận hình ảnh ứng dụng V9-L khi người gửi tự cho phép chia sẻ ReplayKit. Bật chờ ghép nối, xác nhận đúng máy gửi. Giữ cả hai ứng dụng ở tiền cảnh.";note.numberOfLines=0;
+    UILabel *title=[UILabel new];title.text=@"V9-L.1 · Nhận Live Cast";title.font=[UIFont boldSystemFontOfSize:26];title.numberOfLines=0;
+    UILabel *note=[UILabel new];note.text=@"Chỉ nhận hình ảnh ứng dụng V9-L.1 khi người gửi tự cho phép chia sẻ ReplayKit. Bật chờ ghép nối, xác nhận đúng máy gửi. Giữ cả hai ứng dụng ở tiền cảnh.";note.numberOfLines=0;
     _stateLabel=[UILabel new];_stateLabel.numberOfLines=0;_stateLabel.text=@"Chưa ghép nối";
-    _listenButton=[self button:@"Chờ ghép nối V9-L" action:@selector(listen)];
+    _listenButton=[self button:@"Chờ ghép nối V9-L.1" action:@selector(listen)];
     UIButton *stop=[self button:@"Dừng và ngắt kết nối" action:@selector(stop)];
     UIButton *close=[self button:@"Đóng" action:@selector(close)];
     _preview=[LiveCastPreview new];_preview.backgroundColor=UIColor.blackColor;
     AVSampleBufferDisplayLayer *layer=(AVSampleBufferDisplayLayer*)_preview.layer;layer.videoGravity=AVLayerVideoGravityResizeAspect;
-    [_preview.heightAnchor constraintEqualToConstant:260].active=YES;
+    _normalHeight=[_preview.heightAnchor constraintEqualToConstant:260];_normalHeight.active=YES;
+    _fpsLabel=[UILabel new];_fpsLabel.text=@"FPS nhận: —";_fpsLabel.numberOfLines=0;_fpsLabel.font=[UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightMedium];
+    _fullscreenButton=[self button:@"Phóng to video" action:@selector(toggleLarge)];
     _logView=[UITextView new];_logView.editable=NO;_logView.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     _logView.backgroundColor=UIColor.secondarySystemBackgroundColor;[_logView.heightAnchor constraintEqualToConstant:180].active=YES;
-    UIStackView *stack=[[UIStackView alloc]initWithArrangedSubviews:@[title,note,_stateLabel,_listenButton,stop,close,_preview,_logView]];
+    _compactOnly=@[title,note,_listenButton,_logView];
+    UIStackView *stack=[[UIStackView alloc]initWithArrangedSubviews:@[title,note,_stateLabel,_fpsLabel,_listenButton,_fullscreenButton,_preview,stop,close,_logView]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];[scroll addSubview:stack];
     UILayoutGuide *g=self.view.safeAreaLayoutGuide;
+    _largeHeight=[_preview.heightAnchor constraintEqualToAnchor:g.heightAnchor multiplier:0.70];
+    _largeHeight.priority=UILayoutPriorityRequired;
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:g.topAnchor],[scroll.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],[scroll.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[scroll.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],[stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:16],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-16],[stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16],[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]]];
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(background:) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [self line:@"BEGIN foreground-app-only encryption=required"];
 }
+- (void)toggleLarge{
+    _large=!_large;
+    if(_large){_normalHeight.active=NO;_largeHeight.active=YES;}else{_largeHeight.active=NO;_normalHeight.active=YES;}
+    for(UIView *v in _compactOnly)v.hidden=_large;
+    UIButtonConfiguration *c=_fullscreenButton.configuration;c.title=_large?@"Thu nhỏ video":@"Phóng to video";_fullscreenButton.configuration=c;
+}
 - (void)line:(NSString*)s{
-    NSString *line=[@"V0.2.0 V9L " stringByAppendingString:s];
+    NSString *line=[@"V0.2.1 V9L1 " stringByAppendingString:s];
     NSString *all=[(_logView.text?:@"") stringByAppendingFormat:@"%@\n",line];
     _logView.text=all.length>18000?[all substringFromIndex:all.length-18000]:all;
     if(_log) _log(line);
@@ -125,7 +144,7 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
     MCSession *old=_session;_session=nil;_target=nil;old.delegate=nil;[old disconnect];
     [self releaseDecoder];
     if(!_complete){
-        if(_decodedCount>0)[self line:[NSString stringWithFormat:@"PARTIAL reason=%@ decoded=%u previewEnqueued=%u previewSkipped=%u avgDecodeMs=%.2f maxDecodeMs=%.2f",reason,_decodedCount,_displayed,_droppedPreview,_sumMs/_decodedCount,_maxMs]];
+        if(_decodedCount>0&&!_partialLogged){_partialLogged=YES;[self line:[NSString stringWithFormat:@"PARTIAL reason=%@ decoded=%u previewEnqueued=%u previewSkipped=%u avgDecodeMs=%.2f maxDecodeMs=%.2f",reason,_decodedCount,_displayed,_droppedPreview,_sumMs/_decodedCount,_maxMs]];}
         [(AVSampleBufferDisplayLayer*)_preview.layer flushAndRemoveImage];
         _stateLabel.text=[@"Đã dừng · " stringByAppendingString:reason];
     }
@@ -137,14 +156,14 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
 - (void)dealloc{[[NSNotificationCenter defaultCenter]removeObserver:self];[_advertiser stopAdvertisingPeer];_advertiser.delegate=nil;_session.delegate=nil;[_session disconnect];if(_pendingInvitation)_pendingInvitation(NO,nil);[self releaseDecoder];}
 - (void)listen{
     if(_closing||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    [self reset:@"new-listen"];_complete=NO;_expected=0;_decodedCount=0;_displayed=0;_droppedPreview=0;_appBytes=0;_sumMs=0;_maxMs=0;
+    [self reset:@"new-listen"];_complete=NO;_expected=0;_decodedCount=0;_displayed=0;_droppedPreview=0;_appBytes=0;_sumMs=0;_maxMs=0;_renderSum=0;_renderMax=0;_partialLogged=NO;_firstFrameAt=0;_lastFPSAt=0;_lastFPSCount=0;_fpsLabel.text=@"FPS nhận: —";
     _out=(Decoded){0};
     [(AVSampleBufferDisplayLayer*)_preview.layer flushAndRemoveImage];
-    MCPeerID *peer=[[MCPeerID alloc]initWithDisplayName:[@"V9-L-Receiver-" stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:6]]];
+    MCPeerID *peer=[[MCPeerID alloc]initWithDisplayName:[@"V9-L.1-Receiver-" stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:6]]];
     _session=[[MCSession alloc]initWithPeer:peer securityIdentity:nil encryptionPreference:MCEncryptionRequired];
     _session.delegate=self;
     _advertiser=[[MCNearbyServiceAdvertiser alloc]initWithPeer:peer discoveryInfo:nil serviceType:Service];
-    _advertiser.delegate=self;_listening=YES;_listenButton.enabled=NO;_stateLabel.text=@"Đang chờ lời mời V9-L…";
+    _advertiser.delegate=self;_listening=YES;_listenButton.enabled=NO;_stateLabel.text=@"Đang chờ lời mời V9-L.1…";
     [_advertiser startAdvertisingPeer];[self line:@"advertising user-started"];
     NSUInteger gen=_generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60*NSEC_PER_SEC),dispatch_get_main_queue(),^{if(self.generation==gen&&self.listening)[self reset:@"pair-timeout"];});
@@ -157,7 +176,7 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
         if(a!=self.advertiser||!self.listening||self.target||self.pendingInvitation||self.presentedViewController||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive){handler(NO,nil);return;}
         self.pendingInvitation=handler;
         NSUInteger gen=self.generation;
-        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Xác nhận ghép nối V9-L" message:[NSString stringWithFormat:@"%@ muốn chia sẻ hình ảnh ứng dụng. Chỉ chấp nhận máy của anh.",peer.displayName] preferredStyle:UIAlertControllerStyleAlert];
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Xác nhận ghép nối V9-L.1" message:[NSString stringWithFormat:@"%@ muốn chia sẻ hình ảnh ứng dụng. Chỉ chấp nhận máy của anh.",peer.displayName] preferredStyle:UIAlertControllerStyleAlert];
         self.invitationAlert=alert;
         __weak typeof(self) weak=self;
         [alert addAction:[UIAlertAction actionWithTitle:@"Từ chối" style:UIAlertActionStyleCancel handler:^(UIAlertAction *act){
@@ -182,7 +201,7 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
 }
 - (BOOL)configure:(NSData*)msg{
     NSUInteger p=4;uint32_t seq,w,h,fps,count;
-    if(!get32(msg,&p,&seq)||seq||!get32(msg,&p,&w)||w!=628||!get32(msg,&p,&h)||h!=1116||!get32(msg,&p,&fps)||fps!=30||!get32(msg,&p,&count)||count!=300)return NO;
+    if(!get32(msg,&p,&seq)||seq||!get32(msg,&p,&w)||w!=628||!get32(msg,&p,&h)||h!=1116||!get32(msg,&p,&fps)||fps!=30||!get32(msg,&p,&count)||count!=600)return NO;
     NSData *s=field(msg,&p,65536),*q=field(msg,&p,65536);
     if(!s||!q||p!=msg.length||(((const uint8_t*)s.bytes)[0]&31)!=7||(((const uint8_t*)q.bytes)[0]&31)!=8)return NO;
     const uint8_t *sets[]={s.bytes,q.bytes};size_t lens[]={s.length,q.length};
@@ -220,8 +239,16 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
     }
     if(CVPixelBufferGetWidth(_out.image)!=628||CVPixelBufferGetHeight(_out.image)!=1116)return NO;
     double ms=_out.endNs>=begin?(_out.endNs-begin)/1e6:0;_sumMs+=ms;_maxMs=MAX(_maxMs,ms);_decodedCount++;
-    [self render:seq];
-    if(seq==1||seq%30==0)[self line:[NSString stringWithFormat:@"frame=%u decodeMs=%.2f previewEnqueued=%u previewSkipped=%u",seq,ms,_displayed,_droppedPreview]];
+    uint64_t renderStart=nowNs();[self render:seq];double renderMs=(nowNs()-renderStart)/1e6;
+    _renderSum+=renderMs;_renderMax=MAX(_renderMax,renderMs);
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if(seq==1){_firstFrameAt=now;_lastFPSAt=now;_lastFPSCount=1;}
+    else if(now-_lastFPSAt>=1.0){
+        double fps=(_decodedCount-_lastFPSCount)/MAX(now-_lastFPSAt,.001);
+        _fpsLabel.text=[NSString stringWithFormat:@"FPS nhận: %.1f · Decode %.2f ms",fps,_sumMs/_decodedCount];
+        _lastFPSAt=now;_lastFPSCount=_decodedCount;
+    }
+    if(seq==1||seq%30==0)[self line:[NSString stringWithFormat:@"frame=%u decodeMs=%.2f renderEnqueueMs=%.2f previewEnqueued=%u previewSkipped=%u",seq,ms,renderMs,_displayed,_droppedPreview]];
     return YES;
 }
 - (void)render:(uint32_t)seq{
@@ -246,7 +273,7 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
     if(d.length<8){[self reset:@"short-message"];return;}
     uint32_t seq=_expected;BOOL ok=NO;
     if(seq==0&&d.length<=131104&&!memcmp(d.bytes,"TV9C",4))ok=[self configure:d];
-    else if(seq>=1&&seq<=300&&d.length<=2*1024*1024+12&&!memcmp(d.bytes,"TV9F",4)){
+    else if(seq>=1&&seq<=600&&d.length<=2*1024*1024+12&&!memcmp(d.bytes,"TV9F",4)){
         NSUInteger p=4;uint32_t wire=0;
         if(get32(d,&p,&wire)&&wire==seq){NSData *au=field(d,&p,2*1024*1024);if(au&&p==d.length)ok=[self decode:au sequence:seq];}
     }
@@ -257,14 +284,14 @@ static void output(void *ref,void *frame,OSStatus status,VTDecodeInfoFlags flags
         [self line:[NSString stringWithFormat:@"ack error=%@",error.localizedDescription?:@"unknown"]];[self reset:@"ack-failed"];return;
     }
     _expected++;
-    if(seq==300){
+    if(seq==600){
         _complete=YES;double elapsed=NSProcessInfo.processInfo.systemUptime-_startTime;
-        [self line:[NSString stringWithFormat:@"SUMMARY result=PASS decoded=%u acked=300 previewEnqueued=%u previewSkipped=%u elapsed=%.3fs fps=%.2f avgDecodeMs=%.2f maxDecodeMs=%.2f appBytes=%lu hardwareActive=unknown",_decodedCount,_displayed,_droppedPreview,elapsed,300/MAX(elapsed,.001),_sumMs/300,_maxMs,(unsigned long)_appBytes]];
-        _stateLabel.text=[NSString stringWithFormat:@"PASS · %u/300 khung · %.2f ms/khung",_decodedCount,_sumMs/300];
+        [self line:[NSString stringWithFormat:@"SUMMARY result=PASS decoded=%u acked=600 previewEnqueued=%u previewSkipped=%u elapsed=%.3fs fps=%.2f steadyFPS=%.2f avgDecodeMs=%.2f maxDecodeMs=%.2f avgRenderEnqueueMs=%.2f maxRenderEnqueueMs=%.2f appBytes=%lu hardwareActive=unknown",_decodedCount,_displayed,_droppedPreview,elapsed,600/MAX(elapsed,.001),599/MAX(NSProcessInfo.processInfo.systemUptime-_firstFrameAt,.001),_sumMs/600,_maxMs,_renderSum/600,_renderMax,(unsigned long)_appBytes]];
+        _stateLabel.text=[NSString stringWithFormat:@"PASS · %u/600 khung · %.2f ms/khung",_decodedCount,_sumMs/600];
         [self releaseDecoder];
         // Sender disconnects on final ACK; retain the last displayed image.
         NSUInteger gen=_generation;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),dispatch_get_main_queue(),^{if(self.generation==gen&&self.complete)[self reset:@"complete"];});
-    }else{_stateLabel.text=[NSString stringWithFormat:@"Đang nhận · %u/300",_decodedCount];[self armTimeout:8];}
+    }else{_stateLabel.text=[NSString stringWithFormat:@"Đang nhận · %u/600",_decodedCount];[self armTimeout:8];}
 }
 - (void)session:(MCSession*)session peer:(MCPeerID*)peer didChangeState:(MCSessionState)state{
     dispatch_async(dispatch_get_main_queue(),^{

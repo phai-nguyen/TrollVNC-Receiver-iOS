@@ -17,10 +17,10 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: TrollVNC Receiver
-        CFBundleShortVersionString: "0.2.0"
-        CFBundleVersion: "7"
+        CFBundleShortVersionString: "0.2.1"
+        CFBundleVersion: "8"
         UILaunchScreen: {}
-        NSBonjourServices: ["_tvnc-v9-probe._tcp", "_tvnc-v9-live._tcp"]
+        NSBonjourServices: ["_tvnc-v9-probe._tcp", "_tvnc-v9-live1._tcp"]
         NSLocalNetworkUsageDescription: Kết nối tới TrollVNC Server của bạn trong mạng Wi-Fi nội bộ.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIRequiresFullScreen: true

@@ -37,3 +37,8 @@ Settings → Nhận video mẫu V9-P. Requires the separate V9-P sender app (com
 ## v0.2.0 — V9-L foreground app sharing
 
 Settings → Nhận chia sẻ ứng dụng V9-L. Separate service tvnc-v9-live, explicit pairing approval, encrypted MCSession, sender consent via ReplayKit. Only foreground portrait app-sharing, bounded 300 frames/30 seconds. Receive config and ordered AVC, verify 628x1116, decode and render, ACK on successful decode. Partial runs are logged separately, not PASS. No control messages, no background screen sharing or whole-device capture. Existing RFB, offline probe and V9-P synthetic transport remain available separately. Build and device tests pending.
+
+
+## v0.2.1 — V9-L.1 foreground optimization
+
+Requires Sender V9-L.1 (new service tvnc-v9-live1). 600 frames, sender stops at 60s. Receiver continues explicit local approval, one selected peer, required encryption, stop on background or disconnect. No new screen scope or input path. Adds receive FPS sampled over ~1 second, steady FPS separate from startup-inclusive FPS, render enqueue timing (not actual presentation latency), large preview toggle retaining stop and close controls, suppress duplicate partial summaries. RFB and synthetic V9-P unchanged. The sender's serial codec worker and bounded pixel buffer pool are being benchmarked; stop-and-wait ACK remains, so no performance improvement is claimed without device tests. Prior V9-L and v0.2.0 downloadable from their original runs.
