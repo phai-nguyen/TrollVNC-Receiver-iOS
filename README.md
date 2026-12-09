@@ -32,3 +32,8 @@ Device v0.1.3 log: hardwareSupported=1, reason=not-avc, submitted=0. CI fixture 
 ## v0.1.5 — V9-P synthetic AVC receiver
 
 Settings → Nhận video mẫu V9-P. Requires the separate V9-P sender app (commit b476f0d). Disconnect RFB and finish offline probe first. Explicit receiver advertising and invitation approval; MCEncryptionRequired; one selected peer. Only 120-frame synthetic test format TV9C/TV9F/TV9A, bounded messages, SPS/PPS, expected dimensions and sequence. Decode with VideoToolbox and enqueue NV12 frames for preview with AVSampleBufferDisplayLayer. ACK after successful decode; previewEnqueued counts submitted frames, not actual display refresh. Stop on background/close/timeout/disconnect; no remote screen capture, commands or input transport. Receiver logs decoded/ACK count, decode timings, preview counts, app payload bytes and elapsed; existing Nhật ký exports TXT. Offline v0.1.4 probe remains available. RFB unchanged. No claim of hardware-active or real screen latency. Build and device pairing not yet verified.
+
+
+## v0.2.0 — V9-L foreground app sharing
+
+Settings → Nhận chia sẻ ứng dụng V9-L. Separate service tvnc-v9-live, explicit pairing approval, encrypted MCSession, sender consent via ReplayKit. Only foreground portrait app-sharing, bounded 300 frames/30 seconds. Receive config and ordered AVC, verify 628x1116, decode and render, ACK on successful decode. Partial runs are logged separately, not PASS. No control messages, no background screen sharing or whole-device capture. Existing RFB, offline probe and V9-P synthetic transport remain available separately. Build and device tests pending.
