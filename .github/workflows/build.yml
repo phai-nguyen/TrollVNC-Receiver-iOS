@@ -37,6 +37,8 @@ jobs:
           bash scripts/build-vnc.sh 2>&1 | tee diagnostics/libvncclient.log
       - name: Verify frozen Open H.264 fixture and offline reader
         run: python3 scripts/check-unified-fixture.py Sources
+      - name: Test TLS log evidence gate
+        run: python3 tests/test-compare-logs.py
       - name: Test TLS sample transport on loopback
         run: python3 scripts/check-tls.py Sources
       - name: Test sample RFB transport on loopback
