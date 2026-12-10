@@ -41,7 +41,7 @@ void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,void (^s
                 BOOL stopped=cancelled&&cancelled();
                 log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%s",stopped?@"CANCELLED":@"FAIL",error]);
                 if(stopped)summary=@"Đã dừng bài thử.";
-                else if(!strcmp(error,"wrong-code"))summary=@"Mã thử không đúng. Tạo phiên mới trên TrollVNC và nhập mã mới.";
+                else if(!strcmp(error,"wrong-code"))summary=@"Mã thử chưa khớp. Xem mã 8 số đang hiện trên A11 và thử Kết nối lại.";
                 else summary=[NSString stringWithFormat:@"Không kết nối được phiên mẫu (%s). Kiểm tra IPv4, cổng và màn hình Phát mẫu.",error];
             } else {
                 log(@"NEGOTIATED requestedEncoding=50 input=disabled");
