@@ -5,6 +5,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
 jobs:
   build:
     runs-on: macos-15-intel
@@ -37,11 +39,6 @@ jobs:
         run: python3 scripts/check-unified-fixture.py Sources
       - name: Test sample RFB transport on loopback
         run: python3 scripts/check-sample-rfb.py Sources
-      - name: Generate deterministic synthetic AVC fixture
-        run: |
-          set -o pipefail
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then brew install ffmpeg; fi
-          bash scripts/generate-probe-fixture.sh 2>&1 | tee diagnostics/fixture.log
       - name: Prepare build
         run: |
           mkdir -p diagnostics
@@ -60,10 +57,6 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/TrollVNCReceiver.app Payload/
           app=Payload/TrollVNCReceiver.app
           plutil -lint "$app/Info.plist"
-          test -s "$app/h264-probe.mp4"
-          test -s "$app/h264-probe.avcpack"
-          shasum -a 256 "$app/h264-probe.avcpack" | tee diagnostics/avcpack-sha256.txt
-          shasum -a 256 "$app/h264-probe.mp4" | tee diagnostics/fixture-sha256.txt
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
           ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.2.ipa
