@@ -181,6 +181,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
 @property(nonatomic,strong) UILabel *probeState;
 @property(nonatomic,strong) UIImageView *probePreview;
 @property(nonatomic) BOOL probeRunning;
+@property(atomic) BOOL probeCancelled;
 @end
 @implementation MainController
 - (void)viewDidLoad{
@@ -188,7 +189,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     [self makeConnection];[self makeViewer];[self makeLogs];[self makeSettings];
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.0 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.1 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -206,7 +207,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     _connectionState=label(@"Chưa kết nối",15,YES);_connectionState.textColor=accent();
     _connectButton=button(@"Kết nối",self,@selector(connect));
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),label(@"iPhone 8 Plus · RFB mặc định",15,NO),_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.0 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),label(@"iPhone 8 Plus · RFB mặc định",15,NO),_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.1 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -227,12 +228,12 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
 }
 - (void)makeSettings{
     _settingsVC=[self page:@"Cài đặt" icon:@"gearshape"];UISwitch *sw=[UISwitch new];[sw addTarget:self action:@selector(viewOnlyChanged:) forControlEvents:UIControlEventValueChanged];UIStackView*row=[[UIStackView alloc]initWithArrangedSubviews:@[label(@"Chỉ xem (không điều khiển)",16,YES),sw]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentCenter;row.distribution=UIStackViewDistributionEqualSpacing;
-    _probeButton=button(@"Kiểm thử giải mã H.264",self,@selector(runDecoderProbe));
+    _probeButton=button(@"Open H.264 50 · mẫu chung",self,@selector(runDecoderProbe));
     _rawProbeButton=button(@"Kiểm thử BGRA thô (offline)",self,@selector(runRawProbe));
     _probeState=label(@"Chưa kiểm thử · 120 khung mẫu",14,NO);
     _probePreview=[UIImageView new];_probePreview.contentMode=UIViewContentModeScaleAspectFit;_probePreview.backgroundColor=UIColor.blackColor;
     [_probePreview.heightAnchor constraintEqualToConstant:240].active=YES;_probePreview.hidden=YES;
-    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"V10 · Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,_probeState,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.0\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"V10.1 · Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.1\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
 }
 - (void)openLiveCast {
     if(_session||_probeRunning){_probeState.text=@"Ngắt RFB và kết thúc kiểm thử offline trước.";return;}
@@ -253,11 +254,11 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
 - (void)runDecoderProbe {
     if (_probeRunning) return;
     if (_session) { _probeState.text=@"Ngắt kết nối RFB trước khi kiểm thử."; return; }
-    _probeRunning=YES;_probeButton.enabled=NO;_rawProbeButton.enabled=NO;_connectButton.enabled=NO;
+    _probeRunning=YES;self.probeCancelled=NO;_probeButton.enabled=NO;_rawProbeButton.enabled=NO;_connectButton.enabled=NO;
     _probeState.text=@"Đang giải mã video mẫu…";_probePreview.hidden=YES;_probePreview.image=nil;
     __weak typeof(self) weak=self;
-    [self addLog:@"V10 LAB A14 H264 offline fixture 120 frames; not live RFB"];
-    TVRunH264DecoderProbe(^(NSString *line){[weak addLog:line];},^(BOOL pass,NSString *summary,UIImage *preview){
+    [self addLog:@"V10.1 LAB A14 Open H.264 50 frozen fixture 120 frames; network=none"];
+    TVRunH264DecoderProbe(^(NSString *line){[weak addLog:line];},^BOOL{return !weak||weak.probeCancelled;},^(BOOL pass,NSString *summary,UIImage *preview){
         MainController *me=weak;if(!me)return;
         me.probeRunning=NO;me.probeButton.enabled=YES;me.rawProbeButton.enabled=YES;me.connectButton.enabled=YES;
         me.probeState.text=summary;me.probePreview.image=preview;me.probePreview.hidden=(preview==nil);
@@ -267,9 +268,9 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
 - (void)runRawProbe {
     if(_probeRunning)return;
     if(_session){_probeState.text=@"Ngắt kết nối RFB trước khi kiểm thử.";return;}
-    _probeRunning=YES;_probeButton.enabled=NO;_rawProbeButton.enabled=NO;_connectButton.enabled=NO;
+    _probeRunning=YES;self.probeCancelled=NO;_probeButton.enabled=NO;_rawProbeButton.enabled=NO;_connectButton.enabled=NO;
     _probeState.text=@"Đang kiểm thử bộ đệm BGRA nội bộ…";_probePreview.hidden=YES;_probePreview.image=nil;
-    [self addLog:@"V10 LAB A14 BGRA synthetic-only 120 frames 628x1116; memory copy, not RFB"];
+    [self addLog:[NSString stringWithFormat:@"V10.1 LAB caseID=TVNC-BGRA-COPY-001 runID=%@ role=A14 synthetic-only 120 frames 628x1116; network=none",NSUUID.UUID.UUIDString]];
     __weak typeof(self) weak=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
@@ -277,7 +278,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
             NSMutableData *src=[NSMutableData dataWithLength:bytes],*dst=[NSMutableData dataWithLength:bytes];
             unsigned copied=0;double genSum=0,copySum=0,copyMax=0;
             NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
-            if(src&&dst)for(int i=0;i<n&&NSProcessInfo.processInfo.systemUptime-start<20;i++){
+            if(src&&dst)for(int i=0;i<n&&!weak.probeCancelled&&NSProcessInfo.processInfo.systemUptime-start<20;i++){
                 NSTimeInterval g=NSProcessInfo.processInfo.systemUptime;
                 uint32_t *pixels=src.mutableBytes;
                 for(int y=0;y<h;y++)for(int x=0;x<w;x++){
@@ -319,7 +320,8 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     UIButtonConfiguration*c=_connectButton.configuration;c.title=@"Ngắt kết nối";_connectButton.configuration=c;[s start];
 }
 - (void)disconnect{[_canvas releaseTouch];[_session stop];_connectionState.text=@"Đang ngắt…";[self addLog:@"Yêu cầu ngắt kết nối"];}
-- (void)backgrounded{[_canvas releaseTouch];}
+- (void)stopProbe{self.probeCancelled=YES;}
+- (void)backgrounded{self.probeCancelled=YES;[_canvas releaseTouch];}
 - (void)toggleFull{
     _full=!_full;[_canvas releaseTouch];_viewerBar.hidden=_full;self.tabBar.hidden=_full;[_viewer.view viewWithTag:901].hidden=!_full;
     // Collapse arranged contents while retaining bottom constraint.
@@ -352,3 +354,4 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
 }
 @end
 int main(int argc,char*argv[]){@autoreleasepool{return UIApplicationMain(argc,argv,nil,NSStringFromClass(AppDelegate.class));}}
+

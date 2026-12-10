@@ -33,6 +33,8 @@ jobs:
           set -o pipefail
           mkdir -p diagnostics
           bash scripts/build-vnc.sh 2>&1 | tee diagnostics/libvncclient.log
+      - name: Verify frozen Open H.264 fixture and offline reader
+        run: python3 scripts/check-unified-fixture.py Sources
       - name: Generate deterministic synthetic AVC fixture
         run: |
           set -o pipefail
@@ -62,12 +64,12 @@ jobs:
           shasum -a 256 "$app/h264-probe.mp4" | tee diagnostics/fixture-sha256.txt
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.0.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.0.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.1.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.1.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.0
+          name: TrollVNC-Receiver-v0.3.1
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -76,3 +78,4 @@ jobs:
           name: diagnostics
           path: diagnostics/
           if-no-files-found: warn
+
