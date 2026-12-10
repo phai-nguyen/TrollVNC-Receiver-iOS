@@ -12,21 +12,34 @@ void TVRunH264DecoderProbe(void (^log)(NSString *), BOOL (^cancelled)(void), voi
 }
 
 #import "TV102SampleAuth.inc"
+#import "TV103TLS.inc"
+#import "TV103Finish.h"
 
 static int tv102ReceiverCancelled(void *context) {
     BOOL (^cancelled)(void)=(__bridge BOOL (^)(void))context;
     return cancelled&&cancelled();
 }
 
-void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,void (^say)(NSString *),
+void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,BOOL secure,void (^say)(NSString *),
                            BOOL (^cancelled)(void),void (^showFrame)(UIImage *,unsigned),
                            void (^completion)(BOOL,NSString *,UIImage *)) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
             char token[TV102_ID_BYTES+1]={0};
-            TV102Socket wire={.fd=socket(AF_INET,SOCK_STREAM,0),.cancelled=tv102ReceiverCancelled,.context=(__bridge void *)cancelled};
+            TV103TLS *tls=nil;
+            TV102Socket wire={.fd=secure?-1:socket(AF_INET,SOCK_STREAM,0),.cancelled=tv102ReceiverCancelled,.context=(__bridge void *)cancelled};
             const char *error=NULL;
-            if(!tv102SampleCode(code.UTF8String))error="sample-code";
+            NSData *key=secure?tv103Key(code):nil;
+            NSString *inner=secure&&key?tv103InnerCode(key):code;
+            if(secure){
+                if(!key)error="tls-password";
+                else{
+                    tls=tv103Connect(host,port,key,cancelled);
+                    if(!tls||![tls ready:tv102Milliseconds()+5000])error="tls-handshake";
+                    else{wire.io=tv103IO;wire.ioContext=(__bridge void *)tls;
+                        error=tv102ClientHandshake(wire,token,tv102AuthResponse,(void *)inner.UTF8String);}
+                }
+            }else if(!tv102SampleCode(code.UTF8String))error="sample-code";
             else if(wire.fd<0||!tv102Nonblocking(wire.fd))error="socket";
             else if(!tv102Connect(wire,host.UTF8String,port))error="connect";
             else error=tv102ClientHandshake(wire,token,tv102AuthResponse,(void *)code.UTF8String);
@@ -35,8 +48,10 @@ void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,void (^s
             UIImage *preview=nil;
             NSString *sessionID=token[0]?@(token):@"unassigned";
             void (^log)(NSString *)=^(NSString *line){
+                if(secure)line=[line stringByReplacingOccurrencesOfString:@"network=RFB3.8-TCP" withString:@"network=RFB3.8-TLS"];
                 if(say)say([NSString stringWithFormat:@"V10.2 RFB50 caseID=%s sessionID=%@ role=A14 %@",TV101_CASE_ID,sessionID,line]);
             };
+            if(secure)log([NSString stringWithFormat:@"TLS_STATUS testCaseID=TVNC-TLS50-001 ready=%d version=%@ cipher=%@ auth=PSK256 detail=%@",!error,!error?@"TLS1.2":@"unverified",!error?@"0x00a8":@"unverified",tls.failure?:@"none"]);
             if(error) {
                 BOOL stopped=cancelled&&cancelled();
                 log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%s",stopped?@"CANCELLED":@"FAIL",error]);
@@ -56,7 +71,11 @@ void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,void (^s
                     if(index==0)log(@"FIRST_UPDATE encoding=50");
                     return packet;
                 },^BOOL{
-                    int64_t end=tv102Milliseconds()+2000;
+                    if(secure){
+                    BOOL match=tv103FinishClient(wire,tv102Milliseconds()+5000);
+                    log([NSString stringWithFormat:@"END verified=%d presented=unknown",match]);return match;
+                }
+                int64_t end=tv102Milliseconds()+2000;
                     while(tv102Wait(wire,POLLIN,end)) {
                         uint8_t byte;
                         ssize_t got=recv(wire.fd,&byte,1,0);
@@ -66,6 +85,8 @@ void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,void (^s
                     return NO;
                 },showFrame);
             }
+            [tls close];
+            if(secure)log([NSString stringWithFormat:@"TLS_RESULT pass=%d protection=TLS1.2-PSK",pass]);
             if(wire.fd>=0)close(wire.fd);
             dispatch_async(dispatch_get_main_queue(),^{if(completion)completion(pass,summary,preview);});
         }

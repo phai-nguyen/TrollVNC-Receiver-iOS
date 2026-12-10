@@ -37,6 +37,8 @@ jobs:
           bash scripts/build-vnc.sh 2>&1 | tee diagnostics/libvncclient.log
       - name: Verify frozen Open H.264 fixture and offline reader
         run: python3 scripts/check-unified-fixture.py Sources
+      - name: Test TLS sample transport on loopback
+        run: python3 scripts/check-tls.py Sources
       - name: Test sample RFB transport on loopback
         run: python3 scripts/check-sample-rfb.py Sources
       - name: Prepare build
@@ -59,12 +61,12 @@ jobs:
           plutil -lint "$app/Info.plist"
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.3.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.3.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.4.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.4.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.3
+          name: TrollVNC-Receiver-v0.3.4
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

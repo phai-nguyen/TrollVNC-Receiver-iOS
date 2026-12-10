@@ -54,6 +54,7 @@ static BOOL TV101RunFixture(NSString *role, void (^say)(NSString *), BOOL (^canc
         negative=![tv101SHA(changed) isEqualToString:@TV101_FIXTURE_SHA] && tv101ReadUpdate(data.bytes,23,&p,&r)==-1;
     }
     log([NSString stringWithFormat:@"negativeChecks=%@ checks=sha-mutation,truncated-header",negative?@"PASS":@"FAIL"]);
+    NSString *hardwareActive=@"unknown";
     VTDecompressionSessionRef session=NULL; CMVideoFormatDescriptionRef fmt=NULL;
     TV101Output out={0}; NSData *sps=nil,*pps=nil;
     unsigned updates=0,frames=0,controls=0,resetAll=0,resetContext=0,unknown=0;
@@ -120,7 +121,9 @@ static BOOL TV101RunFixture(NSString *role, void (^say)(NSString *), BOOL (^canc
             } else st=-1;
             NSDictionary *attrs=@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),(__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey:@{}};
             VTDecompressionOutputCallbackRecord cb={tv101Decoded,&out};
-            if(st==noErr)st=VTDecompressionSessionCreate(kCFAllocatorDefault,fmt,NULL,(__bridge CFDictionaryRef)attrs,&cb,&session);
+            NSDictionary *spec=nil;
+            if(@available(iOS 17.0,*))spec=@{(__bridge NSString *)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder:@YES};
+            if(st==noErr)st=VTDecompressionSessionCreate(kCFAllocatorDefault,fmt,(__bridge CFDictionaryRef)spec,(__bridge CFDictionaryRef)attrs,&cb,&session);
             if(st!=noErr||!session) {failed=YES;reason=@"decoder-create";log([NSString stringWithFormat:@"decoderStatus=%d",(int)st]);break;}
         }
         CMBlockBufferRef block=NULL;CMSampleBufferRef sample=NULL;
@@ -139,6 +142,14 @@ static BOOL TV101RunFixture(NSString *role, void (^say)(NSString *), BOOL (^canc
         double ms=(NSProcessInfo.processInfo.systemUptime-t)*1000;
         if(sample)CFRelease(sample);if(block)CFRelease(block);
         if(st!=noErr||drain!=noErr||out.errors||out.images!=before+1) {failed=YES;reason=@"decode";log([NSString stringWithFormat:@"decodeStatus=%d drainStatus=%d",(int)st,(int)drain]);break;}
+        if(frames==0||idr){
+            if(@available(iOS 17.0,*)){
+                CFTypeRef value=NULL;OSStatus query=VTSessionCopyProperty(session,kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,kCFAllocatorDefault,&value);
+                hardwareActive=query==noErr&&value&&CFGetTypeID(value)==CFBooleanGetTypeID()?(CFBooleanGetValue(value)?@"1":@"0"):@"unknown";
+                log([NSString stringWithFormat:@"HARDWARE_QUERY stage=after-decode status=%d hardwareActive=%@",(int)query,hardwareActive]);
+                if(value)CFRelease(value);
+            }
+        }
         frames++;sumMs+=ms;maxMs=MAX(maxMs,ms);
         if(showFrame&&(frames==1||frames%5==0)){
             UIImage *image=tv101Preview(out.last);
@@ -163,7 +174,7 @@ static BOOL TV101RunFixture(NSString *role, void (^say)(NSString *), BOOL (^canc
     BOOL streamOK=[streamSHA isEqualToString:@TV101_STREAM_SHA];
     BOOL pass=integrity&&!failed&&!stopped&&read==0&&pos==data.length&&updates==122&&frames==120&&out.images==120&&out.callbacks==120&&!out.errors&&controls==2&&resetAll==1&&resetContext==4&&unknown==1&&streamOK;
     if(!pass&&[reason isEqualToString:@"complete"])reason=@"count-or-bitstream";
-    log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%@ fixtureSHA256=%@ bitstreamSHA256=%@ integrity=%d bitstreamIntegrity=%d updates=%u decoded=%u/120 callbacks=%u errors=%u controls=%u resetAll=%u resetContext=%u ignoredFlagUpdates=%u avgDecodeMs=%.2f maxDecodeMs=%.2f elapsed=%.3fs hardwareActive=unknown network=%@ fixtureBytes=%lu bitstreamBytes=%lu",pass?@"PASS":stopped?@"CANCELLED":@"FAIL",reason,sha,streamSHA,integrity,streamOK,updates,out.images,out.callbacks,out.errors,controls,resetAll,resetContext,unknown,frames?sumMs/frames:0,maxMs,NSProcessInfo.processInfo.systemUptime-start,readUpdate?@"RFB3.8-TCP":@"none",(unsigned long)(readUpdate?received.length:data.length),(unsigned long)bitstream.length]);
-    if(summary)*summary=[NSString stringWithFormat:@"%@ · Open H.264 50 · %u/120 khung\nMã đối chiếu: %s\nSHA-256: %@\nHardware active: chưa xác minh",pass?@"PASS":stopped?@"Đã dừng":@"FAIL",out.images,TV101_CASE_ID,sha];
+    log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%@ fixtureSHA256=%@ bitstreamSHA256=%@ integrity=%d bitstreamIntegrity=%d updates=%u decoded=%u/120 callbacks=%u errors=%u controls=%u resetAll=%u resetContext=%u ignoredFlagUpdates=%u avgDecodeMs=%.2f maxDecodeMs=%.2f elapsed=%.3fs hardwareActive=%@ network=%@ fixtureBytes=%lu bitstreamBytes=%lu",pass?@"PASS":stopped?@"CANCELLED":@"FAIL",reason,sha,streamSHA,integrity,streamOK,updates,out.images,out.callbacks,out.errors,controls,resetAll,resetContext,unknown,frames?sumMs/frames:0,maxMs,NSProcessInfo.processInfo.systemUptime-start,hardwareActive,readUpdate?@"RFB3.8-TCP":@"none",(unsigned long)(readUpdate?received.length:data.length),(unsigned long)bitstream.length]);
+    if(summary)*summary=[NSString stringWithFormat:@"%@ · Open H.264 50 · %u/120 khung\nMã đối chiếu: %s\nSHA-256: %@\nHardware active: %@",pass?@"PASS":stopped?@"Đã dừng":@"FAIL",out.images,TV101_CASE_ID,sha,hardwareActive];
     return pass;
 }
