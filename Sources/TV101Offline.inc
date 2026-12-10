@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Identical on A11/A14. Local fixture only; no capture, sockets or input APIs.
+// Decoder for the frozen fixture. Network updates must match it byte for byte before decoding.
 #import <UIKit/UIKit.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -26,16 +26,25 @@ static void tv101Decoded(void *ref, void *frame, OSStatus status, VTDecodeInfoFl
     if (o->last) CVPixelBufferRelease(o->last);
     o->last=CVPixelBufferRetain(image);
 }
-// Runs synchronously on the caller's diagnostic worker. Completion/UI stay on main.
+static UIImage *tv101Preview(CVPixelBufferRef pixelBuffer) {
+    CGImageRef image=NULL;
+    if(!pixelBuffer||VTCreateCGImageFromCVPixelBuffer(pixelBuffer,NULL,&image)!=noErr||!image)return nil;
+    UIImage *preview=[UIImage imageWithCGImage:image];
+    CGImageRelease(image);
+    return preview;
+}
+// Runs synchronously on the caller's diagnostic worker. The receiver supplies I/O for the sample session.
 static BOOL TV101RunFixture(NSString *role, void (^say)(NSString *), BOOL (^cancelled)(void),
-                           UIImage **preview, NSString **summary) {
+                           UIImage **preview, NSString **summary,
+                           NSData *(^readUpdate)(NSData *,unsigned), BOOL (^finished)(void),
+                           void (^showFrame)(UIImage *,unsigned)) {
     NSString *runID=NSUUID.UUID.UUIDString;
-    void (^log)(NSString *)=^(NSString *s){if(say)say([NSString stringWithFormat:@"V10.1 OFFLINE caseID=%s runID=%@ %@",TV101_CASE_ID,runID,s]);};
+    void (^log)(NSString *)=^(NSString *s){if(say&&readUpdate)say(s);else if(say)say([NSString stringWithFormat:@"V10.1 OFFLINE caseID=%s runID=%@ %@",TV101_CASE_ID,runID,s]);};
     NSData *encoded=[NSData dataWithBytes:tv101FixtureBase64 length:sizeof(tv101FixtureBase64)-1];
     NSData *data=[[NSData alloc]initWithBase64EncodedData:encoded options:0];
     NSString *sha=tv101SHA(data?:[NSData data]);
     BOOL integrity=data.length>24 && data.length<=TV101_MAX_BYTES && [sha isEqualToString:@TV101_FIXTURE_SHA];
-    log([NSString stringWithFormat:@"BEGIN role=%@ os=%@ source=frozen-synthetic encoding=50 network=none hardwareSupported=%d hardwareActive=unknown",role,UIDevice.currentDevice.systemVersion,VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)]);
+    log([NSString stringWithFormat:@"BEGIN role=%@ os=%@ source=frozen-synthetic encoding=50 network=%@ hardwareSupported=%d hardwareActive=unknown",role,UIDevice.currentDevice.systemVersion,readUpdate?@"RFB3.8-TCP":@"none",VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)]);
     log([NSString stringWithFormat:@"fixtureBytes=%lu fixtureSHA256=%@ integrity=%d",(unsigned long)data.length,sha,integrity]);
     // Verify the integrity gate and actual reader reject changed/truncated input.
     BOOL negative=NO;
@@ -49,7 +58,8 @@ static BOOL TV101RunFixture(NSString *role, void (^say)(NSString *), BOOL (^canc
     TV101Output out={0}; NSData *sps=nil,*pps=nil;
     unsigned updates=0,frames=0,controls=0,resetAll=0,resetContext=0,unknown=0;
     double sumMs=0,maxMs=0; NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
-    NSMutableData *bitstream=[NSMutableData data]; size_t pos=0;
+    NSMutableData *bitstream=[NSMutableData data];
+    NSMutableData *received=[NSMutableData data];size_t pos=0;
     NSString *reason=integrity&&negative?@"complete":@"fixture-integrity";
     BOOL failed=!integrity||!negative,stopped=NO;
     int read=0;
@@ -57,9 +67,21 @@ static BOOL TV101RunFixture(NSString *role, void (^say)(NSString *), BOOL (^canc
         if ((cancelled&&cancelled()) || NSProcessInfo.processInfo.systemUptime-start>20) {
             stopped=YES;reason=@"cancelled-or-timeout";break;
         }
+        size_t startOffset=pos;
         TV101Rect rect={0}; read=tv101ReadUpdate(data.bytes,data.length,&pos,&rect);
         if (read==0) break;
         if (read<0 || ++updates>122) {failed=YES;reason=@"update-framing";break;}
+        if (readUpdate) {
+            NSData *expected=[data subdataWithRange:NSMakeRange(startOffset,pos-startOffset)];
+            NSData *wire=readUpdate(expected,updates-1);
+            if(![wire isEqualToData:expected]){failed=YES;reason=@"network-update-or-integrity";break;}
+            [received appendData:wire];
+            size_t wireOffset=0;
+            if(tv101ReadUpdate(wire.bytes,wire.length,&wireOffset,&rect)!=1||wireOffset!=wire.length){
+                failed=YES;reason=@"network-framing";break;
+            }
+            rect.data=(const uint8_t *)received.bytes+received.length-wire.length+24;
+        }
         if (rect.flags&~3U) unknown++;
         if (rect.flags&3U) {
             // Apply flags before handling even an empty payload. Single context subset.
@@ -118,20 +140,30 @@ static BOOL TV101RunFixture(NSString *role, void (^say)(NSString *), BOOL (^canc
         if(sample)CFRelease(sample);if(block)CFRelease(block);
         if(st!=noErr||drain!=noErr||out.errors||out.images!=before+1) {failed=YES;reason=@"decode";log([NSString stringWithFormat:@"decodeStatus=%d drainStatus=%d",(int)st,(int)drain]);break;}
         frames++;sumMs+=ms;maxMs=MAX(maxMs,ms);
+        if(showFrame&&(frames==1||frames%5==0)){
+            UIImage *image=tv101Preview(out.last);
+            if(image)showFrame(image,frames);
+        }
         if(frames==1||frames%30==0)log([NSString stringWithFormat:@"frame=%u payloadSHA256=%@ decoded=%u",frames,tv101SHA([NSData dataWithBytes:rect.data length:rect.length]),out.images]);
     }
     if(session){VTDecompressionSessionInvalidate(session);CFRelease(session);}
     if(fmt)CFRelease(fmt);
     if(preview)*preview=nil;
     if(out.last){
-        if(preview){CGImageRef cg=NULL;if(VTCreateCGImageFromCVPixelBuffer(out.last,NULL,&cg)==noErr&&cg){*preview=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}}
+        if(preview)*preview=tv101Preview(out.last);
         CVPixelBufferRelease(out.last);
+    }
+    if(readUpdate) {
+        sha=tv101SHA(received);
+        integrity=[sha isEqualToString:@TV101_FIXTURE_SHA];
+        if(!failed&&!stopped&&finished&&!finished()){failed=YES;reason=@"network-end";}
+        if(cancelled&&cancelled())stopped=YES;
     }
     NSString *streamSHA=tv101SHA(bitstream);
     BOOL streamOK=[streamSHA isEqualToString:@TV101_STREAM_SHA];
-    BOOL pass=!failed&&!stopped&&read==0&&pos==data.length&&updates==122&&frames==120&&out.images==120&&out.callbacks==120&&!out.errors&&controls==2&&resetAll==1&&resetContext==4&&unknown==1&&streamOK;
+    BOOL pass=integrity&&!failed&&!stopped&&read==0&&pos==data.length&&updates==122&&frames==120&&out.images==120&&out.callbacks==120&&!out.errors&&controls==2&&resetAll==1&&resetContext==4&&unknown==1&&streamOK;
     if(!pass&&[reason isEqualToString:@"complete"])reason=@"count-or-bitstream";
-    log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%@ fixtureSHA256=%@ bitstreamSHA256=%@ integrity=%d bitstreamIntegrity=%d updates=%u decoded=%u/120 callbacks=%u errors=%u controls=%u resetAll=%u resetContext=%u ignoredFlagUpdates=%u avgDecodeMs=%.2f maxDecodeMs=%.2f elapsed=%.3fs hardwareActive=unknown network=none",pass?@"PASS":stopped?@"CANCELLED":@"FAIL",reason,sha,streamSHA,integrity,streamOK,updates,out.images,out.callbacks,out.errors,controls,resetAll,resetContext,unknown,frames?sumMs/frames:0,maxMs,NSProcessInfo.processInfo.systemUptime-start]);
+    log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%@ fixtureSHA256=%@ bitstreamSHA256=%@ integrity=%d bitstreamIntegrity=%d updates=%u decoded=%u/120 callbacks=%u errors=%u controls=%u resetAll=%u resetContext=%u ignoredFlagUpdates=%u avgDecodeMs=%.2f maxDecodeMs=%.2f elapsed=%.3fs hardwareActive=unknown network=%@ fixtureBytes=%lu bitstreamBytes=%lu",pass?@"PASS":stopped?@"CANCELLED":@"FAIL",reason,sha,streamSHA,integrity,streamOK,updates,out.images,out.callbacks,out.errors,controls,resetAll,resetContext,unknown,frames?sumMs/frames:0,maxMs,NSProcessInfo.processInfo.systemUptime-start,readUpdate?@"RFB3.8-TCP":@"none",(unsigned long)(readUpdate?received.length:data.length),(unsigned long)bitstream.length]);
     if(summary)*summary=[NSString stringWithFormat:@"%@ · Open H.264 50 · %u/120 khung\nMã đối chiếu: %s\nSHA-256: %@\nHardware active: chưa xác minh",pass?@"PASS":stopped?@"Đã dừng":@"FAIL",out.images,TV101_CASE_ID,sha];
     return pass;
 }

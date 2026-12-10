@@ -1,3 +1,4 @@
+#include <arpa/inet.h>
 #include <stdint.h>
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <UIKit/UIKit.h>
@@ -189,7 +190,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     [self makeConnection];[self makeViewer];[self makeLogs];[self makeSettings];
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.1 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.2 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -207,7 +208,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     _connectionState=label(@"Chưa kết nối",15,YES);_connectionState.textColor=accent();
     _connectButton=button(@"Kết nối",self,@selector(connect));
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),label(@"iPhone 8 Plus · RFB mặc định",15,NO),_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.1 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),label(@"iPhone 8 Plus · RFB mặc định",15,NO),_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,button(@"Thử H.264 qua RFB",self,@selector(runNetworkSample)),note,label(@"v0.3.2 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -233,7 +234,7 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     _probeState=label(@"Chưa kiểm thử · 120 khung mẫu",14,NO);
     _probePreview=[UIImageView new];_probePreview.contentMode=UIViewContentModeScaleAspectFit;_probePreview.backgroundColor=UIColor.blackColor;
     [_probePreview.heightAnchor constraintEqualToConstant:240].active=YES;_probePreview.hidden=YES;
-    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"V10.1 · Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.1\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"V10.1 · Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.2\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
 }
 - (void)openLiveCast {
     if(_session||_probeRunning){_probeState.text=@"Ngắt RFB và kết thúc kiểm thử offline trước.";return;}
@@ -250,6 +251,41 @@ static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UIT
     vc.log=^(NSString *line){[weak addLog:line];};
     vc.modalPresentationStyle=UIModalPresentationFullScreen;
     [self presentViewController:vc animated:YES completion:nil];
+}
+- (void)runNetworkSample {
+    if(_probeRunning||_session){_connectionState.text=@"Ngắt phiên hiện tại trước khi thử H.264.";return;}
+    [self.view endEditing:YES];
+    NSString *host=[_hostField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *code=_passwordField.text?:@"";
+    NSInteger port=_portField.text.integerValue;
+    struct in_addr address;
+    if(inet_pton(AF_INET,host.UTF8String,&address)!=1||port<1024||port>65535||
+        ![_portField.text isEqualToString:@(port).stringValue]||code.length!=8||
+        [code rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location!=NSNotFound) {
+        _connectionState.text=@"Nhập IPv4, cổng thử (mặc định 5902) và mã 8 số trên TrollVNC → Phát mẫu.";
+        return;
+    }
+    _passwordField.text=@"";
+    _probeRunning=YES;self.probeCancelled=NO;
+    _probeButton.enabled=NO;_rawProbeButton.enabled=NO;_connectButton.enabled=NO;
+    _probePreview.image=nil;_probePreview.hidden=YES;
+    _probeState.text=@"Đang kết nối để nhận mẫu H.264…";
+    _connectionState.text=@"Đang thử H.264 trong mục Cài đặt.";
+    self.selectedViewController=_settingsVC;
+    __weak typeof(self) weak=self;
+    TVRunH264NetworkSample(host,(uint16_t)port,code,^(NSString *line){[weak addLog:line];},
+        ^BOOL{return !weak||weak.probeCancelled;},^(UIImage *frame,unsigned number){
+            dispatch_async(dispatch_get_main_queue(),^{
+                MainController *me=weak;if(!me||!me.probeRunning||me.probeCancelled)return;
+                me.probeState.text=[NSString stringWithFormat:@"Đang nhận H.264 · %u/120 khung",number];
+                me.probePreview.image=frame;me.probePreview.hidden=NO;
+            });
+        },^(BOOL pass,NSString *summary,UIImage *preview){
+            MainController *me=weak;if(!me)return;
+            me.probeRunning=NO;me.probeButton.enabled=YES;me.rawProbeButton.enabled=YES;me.connectButton.enabled=YES;
+            me.probeState.text=summary;me.probePreview.image=pass?preview:nil;me.probePreview.hidden=me.probePreview.image==nil;
+            me.connectionState.text=pass?@"Thử H.264 qua RFB: PASS":@"Xem kết quả thử H.264 trong mục Cài đặt.";
+        });
 }
 - (void)runDecoderProbe {
     if (_probeRunning) return;

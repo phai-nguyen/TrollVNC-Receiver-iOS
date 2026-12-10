@@ -17,8 +17,8 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: TrollVNC Receiver
-        CFBundleShortVersionString: "0.3.1"
-        CFBundleVersion: "11"
+        CFBundleShortVersionString: "0.3.2"
+        CFBundleVersion: "12"
         UILaunchScreen: {}
         NSBonjourServices: ["_tvnc-v9-probe._tcp", "_tvnc-v9-live2._tcp"]
         NSLocalNetworkUsageDescription: Kết nối tới TrollVNC Server của bạn trong mạng Wi-Fi nội bộ.
