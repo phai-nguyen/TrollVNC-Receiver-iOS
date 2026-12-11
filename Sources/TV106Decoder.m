@@ -114,12 +114,14 @@ static void tv106Decoded(void *context, void *frame, OSStatus status, VTDecodeIn
         if (output.pixel) CVPixelBufferRelease(output.pixel);
         return NULL;
     }
-    if (_hardwareActive < 0) {
-        CFTypeRef value = NULL;
-        if (VTSessionCopyProperty(_session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
-                kCFAllocatorDefault, &value) == noErr && value && CFGetTypeID(value) == CFBooleanGetTypeID())
-            _hardwareActive = CFBooleanGetValue((CFBooleanRef)value) ? 1 : 0;
-        if (value) CFRelease(value);
+    if (@available(iOS 17.0, *)) {
+        if (_hardwareActive < 0) {
+            CFTypeRef value = NULL;
+            if (VTSessionCopyProperty(_session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+                    kCFAllocatorDefault, &value) == noErr && value && CFGetTypeID(value) == CFBooleanGetTypeID())
+                _hardwareActive = CFBooleanGetValue((CFBooleanRef)value) ? 1 : 0;
+            if (value) CFRelease(value);
+        }
     }
     return output.pixel;
 }
