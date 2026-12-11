@@ -1,9 +1,7 @@
-#include <arpa/inet.h>
 #include <stdint.h>
 #include <errno.h>
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <UIKit/UIKit.h>
-#import <Security/Security.h>
 #import <rfb/rfbclient.h>
 #import <stdatomic.h>
 #import <stdlib.h>
@@ -67,7 +65,7 @@ static rfbBool h264ReadFailure(VNCSession *session, NSString *phase, NSString *r
         session->_failurePhase = phase;
         session->_h264FailureReason = reason;
         session->_h264FailureError = read.error;
-        session.log([NSString stringWithFormat:@"V10.8 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
+        session.log([NSString stringWithFormat:@"V10.9 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
             phase, reason, (unsigned long long)(session->_h264FramesReceived + 1), expected, read.bytes,
             (long long)read.firstMs, (long long)read.lastMs, (long long)read.elapsedMs, read.error]);
     }
@@ -93,7 +91,7 @@ static void reportVideoRate(VNCSession *session) {
     session->_previousDecode = now;
     if (!session->_sampleStarted) {
         session->_sampleStarted = now;
-        session.log([NSString stringWithFormat:@"V10.8 RFB50 encoding=50 hardwareActive=%ld",
+        session.log([NSString stringWithFormat:@"V10.9 RFB50 encoding=50 hardwareActive=%ld",
             (long)session.decoder.hardwareActive]);
     } else if (now - session->_sampleStarted >= 2.0) {
         unsigned submitted, dropped;
@@ -102,7 +100,7 @@ static void reportVideoRate(VNCSession *session) {
             dropped = session->_presentationDrops;
         }
         double elapsed = now - session->_sampleStarted;
-        session.log([NSString stringWithFormat:@"V10.8 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld",
+        session.log([NSString stringWithFormat:@"V10.9 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld",
             (unsigned long long)session->_h264FramesReceived,
             (session->_videoFrames - session->_sampleDecoded) / elapsed,
             (submitted - session->_sampleSubmitted) / elapsed, dropped - session->_sampleDrops,
@@ -157,14 +155,14 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
     uint64_t frame = ++session->_h264FramesReceived;
     session->_longestReadMs = MAX(session->_longestReadMs, headerRead.elapsedMs + read.elapsedMs);
     if (frame == 1 || frame % 120 == 0) {
-        session.log([NSString stringWithFormat:@"V10.8 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
+        session.log([NSString stringWithFormat:@"V10.9 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
             (unsigned long long)frame, read.bytes, (flags & 3) != 0, (long long)headerRead.elapsedMs,
             (long long)read.firstMs, (long long)read.lastMs]);
     }
     CVPixelBufferRef pixel = [session.decoder copyFrame:payload flags:flags width:cl->width height:cl->height];
     if (!pixel) {
         if (++session->_decodeDrops == 1 || session->_decodeDrops % 60 == 0)
-            session.log(@"V10.8 RFB50 đang chờ khung khóa sau lỗi giải mã");
+            session.log(@"V10.9 RFB50 đang chờ khung khóa sau lỗi giải mã");
         [session.decoder reset];
         return TRUE;
     }
@@ -214,7 +212,7 @@ static void finishFrame(rfbClient *cl) {
         s->_videoRect = s->_rawRect = NO;
         if (!pixels) return;
         if (s->_displayingH264) {
-            s.log(@"V10.8 RFB50 fallback=image-rfb");
+            s.log(@"V10.9 RFB50 fallback=image-rfb");
             s->_displayingH264 = NO;
             [s.decoder reset];
         }
@@ -323,7 +321,7 @@ static void finishFrame(rfbClient *cl) {
                 dropped = self->_presentationDrops;
                 [self.events removeAllObjects];
             }
-            self.log([NSString stringWithFormat:@"V10.8 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u",
+            self.log([NSString stringWithFormat:@"V10.9 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u",
                 self.useH264 ? @"H264" : @"RFB", atomic_load(&self->_cancel) ? @"user-stop" : (self->_failurePhase ?: @"unknown"),
                 self->_h264FailureReason ?: @"-", ok ? 0 : terminalError, (unsigned long long)self->_h264FramesReceived,
                 self->_videoFrames, submitted, self->_decodeDrops, dropped,
@@ -410,18 +408,6 @@ static UILabel *label(NSString *s,CGFloat size,BOOL bold){UILabel*l=[UILabel new
 static UIStackView *stack(NSArray *v,CGFloat space){UIStackView*s=[[UIStackView alloc]initWithArrangedSubviews:v];s.axis=UILayoutConstraintAxisVertical;s.spacing=space;s.translatesAutoresizingMaskIntoConstraints=NO;return s;}
 static UIButton *button(NSString *title,id target,SEL sel){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];UIButtonConfiguration*c=[UIButtonConfiguration filledButtonConfiguration];c.title=title;c.baseBackgroundColor=accent();c.baseForegroundColor=UIColor.blackColor;c.cornerStyle=UIButtonConfigurationCornerStyleLarge;b.configuration=c;[b.heightAnchor constraintGreaterThanOrEqualToConstant:46].active=YES;[b addTarget:target action:sel forControlEvents:UIControlEventTouchUpInside];return b;}
 static UITextField *field(NSString *placeholder,NSString *value,BOOL secret){UITextField*t=[UITextField new];t.borderStyle=UITextBorderStyleRoundedRect;t.placeholder=placeholder;t.text=value;t.secureTextEntry=secret;t.autocapitalizationType=UITextAutocapitalizationTypeNone;t.autocorrectionType=UITextAutocorrectionTypeNo;t.clearButtonMode=UITextFieldViewModeWhileEditing;[t.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return t;}
-#import "H264DecoderProbe.h"
-#import <AVFoundation/AVFoundation.h>
-
-@interface TV104Preview : UIView
-@end
-
-@implementation TV104Preview
-+ (Class)layerClass {
-    return AVSampleBufferDisplayLayer.class;
-}
-@end
-
 static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef pixel) {
     if (@available(iOS 17.0, *)) {
         if (!layer.sampleBufferRenderer.readyForMoreMediaData) return NO;
@@ -448,9 +434,6 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     CFRelease(sample);
     return YES;
 }
-#import "TransportProbeController.h"
-#import "LiveCastController.h"
-
 @interface MainController : UITabBarController <UITextFieldDelegate, UITabBarControllerDelegate>
 @property(nonatomic,strong) UITextField *hostField,*portField,*passwordField;
 @property(nonatomic,strong) UILabel *connectionState,*viewerState;
@@ -461,17 +444,10 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
 @property(nonatomic,strong) UIStackView *viewerBar;
 @property(nonatomic,strong) NSMutableArray<NSString*> *entries;
 @property(nonatomic) BOOL connected,full,viewOnly;
-@property(nonatomic,strong) UIButton *connectButton,*probeButton,*rawProbeButton;
-@property(nonatomic,strong) UILabel *probeState;
-@property(nonatomic,strong) UIImageView *probePreview;
-@property(nonatomic,strong) TV104Preview *encodedPreview;
-@property(nonatomic) BOOL probeRunning;
-@property(nonatomic,strong) UISegmentedControl *videoMode;
+@property(nonatomic,strong) UIButton *connectButton;
 @property(nonatomic,strong) UISwitch *h264Switch;
 @property(nonatomic,strong) UISwitch *reconnectSwitch;
 @property(nonatomic) BOOL reconnectPending;
-@property(nonatomic,strong) UIStackView *h264Row;
-@property(atomic) BOOL probeCancelled;
 @end
 @implementation MainController
 - (void)viewDidLoad{
@@ -480,7 +456,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     self.delegate = self;
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.10 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.11 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -502,9 +478,6 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     _portField.inputAccessoryView = [self numberPadToolbar];
     _connectionState=label(@"Chưa kết nối",15,YES);_connectionState.textColor=accent();
     _connectButton=button(@"Kết nối",self,@selector(connect));
-    _videoMode=[[UISegmentedControl alloc]initWithItems:@[@"RFB",@"Mẫu TCP",@"Mẫu TLS",@"Mã hóa",@"Trực tiếp"]];
-    _videoMode.selectedSegmentIndex=0;
-    [_videoMode addTarget:self action:@selector(videoModeChanged:) forControlEvents:UIControlEventValueChanged];
     _h264Switch = [UISwitch new];
     _reconnectSwitch = [UISwitch new];
     UIStackView *reconnect = [[UIStackView alloc] initWithArrangedSubviews:
@@ -512,11 +485,12 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     reconnect.alignment = UIStackViewAlignmentCenter;
     reconnect.distribution = UIStackViewDistributionEqualSpacing;
     _reconnectSwitch.accessibilityLabel = @"Tự kết nối lại RFB";
-    _h264Row = [[UIStackView alloc] initWithArrangedSubviews:@[label(@"H.264 (thử nghiệm RFB)", 15, YES), _h264Switch]];
-    _h264Row.alignment = UIStackViewAlignmentCenter;
-    _h264Row.distribution = UIStackViewDistributionEqualSpacing;
-    UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.10 · Native RFB",12,NO)],13) in:_connection];
+    UIStackView *h264Row = [[UIStackView alloc] initWithArrangedSubviews:@[label(@"H.264 (thử nghiệm RFB)", 15, YES), _h264Switch]];
+    h264Row.alignment = UIStackViewAlignmentCenter;
+    h264Row.distribution = UIStackViewDistributionEqualSpacing;
+    _h264Switch.accessibilityLabel = @"H.264 qua RFB";
+    UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu.",13,NO);note.textColor=UIColor.secondaryLabelColor;
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.11 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -537,33 +511,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
 }
 - (void)makeSettings{
     _settingsVC=[self page:@"Cài đặt" icon:@"gearshape"];UISwitch *sw=[UISwitch new];[sw addTarget:self action:@selector(viewOnlyChanged:) forControlEvents:UIControlEventValueChanged];UIStackView*row=[[UIStackView alloc]initWithArrangedSubviews:@[label(@"Chỉ xem (không điều khiển)",16,YES),sw]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentCenter;row.distribution=UIStackViewDistributionEqualSpacing;
-    _probeButton=button(@"Open H.264 50 · mẫu chung",self,@selector(runDecoderProbe));
-    _rawProbeButton=button(@"Kiểm thử BGRA thô (offline)",self,@selector(runRawProbe));
-    _probeState=label(@"Chưa kiểm thử · 120 khung mẫu",14,NO);
-    _probePreview=[UIImageView new];_probePreview.contentMode=UIViewContentModeScaleAspectFit;_probePreview.backgroundColor=UIColor.blackColor;
-    [_probePreview.heightAnchor constraintEqualToConstant:240].active=YES;_probePreview.hidden=YES;
-    _encodedPreview=[TV104Preview new];
-    _encodedPreview.backgroundColor=UIColor.blackColor;
-    ((AVSampleBufferDisplayLayer *)_encodedPreview.layer).videoGravity=AVLayerVideoGravityResizeAspect;
-    [_encodedPreview.heightAnchor constraintEqualToConstant:240].active=YES;
-    _encodedPreview.hidden=YES;
-    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.10\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
-}
-- (void)openLiveCast {
-    if(_session||_probeRunning){_probeState.text=@"Ngắt RFB và kết thúc kiểm thử offline trước.";return;}
-    __weak typeof(self) weak=self;
-    LiveCastController *vc=[LiveCastController new];
-    vc.log=^(NSString *line){[weak addLog:line];};
-    vc.modalPresentationStyle=UIModalPresentationFullScreen;
-    [self presentViewController:vc animated:YES completion:nil];
-}
-- (void)openTransportProbe {
-    if(_session||_probeRunning){_probeState.text=@"Ngắt RFB và kết thúc kiểm thử offline trước.";return;}
-    __weak typeof(self) weak=self;
-    TransportProbeController *vc=[TransportProbeController new];
-    vc.log=^(NSString *line){[weak addLog:line];};
-    vc.modalPresentationStyle=UIModalPresentationFullScreen;
-    [self presentViewController:vc animated:YES completion:nil];
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row],20) in:_settingsVC];
 }
 - (void)dismissConnectionKeyboard {
     [_connection.viewIfLoaded endEditing:YES];
@@ -593,142 +541,13 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     return YES;
 }
 
-- (void)videoModeChanged:(UISegmentedControl *)sender {
-    [self dismissConnectionKeyboard];
-    if(_session||_probeRunning){sender.selectedSegmentIndex=sender.selectedSegmentIndex?0:1;return;}
-    BOOL sample=sender.selectedSegmentIndex!=0;
-    _h264Row.hidden = sample;
-    BOOL secure=sender.selectedSegmentIndex>=2;
-    BOOL live=sender.selectedSegmentIndex==4;
-    if([_portField.text isEqualToString:@"5901"]||[_portField.text isEqualToString:@"5902"])
-        _portField.text=sample?@"5902":@"5901";
-    _passwordField.text=@"";
-    _passwordField.placeholder=live?@"Mật khẩu anh đặt trên A11":secure?@"Mật khẩu TLS 64 ký tự trên A11":sample?@"Mã thử 8 số đang hiện trên A11":@"Mật khẩu VNC (tối đa 8 ký tự)";
-    BOOL usesNumberPad = sample && !secure;
-    _passwordField.keyboardType = usesNumberPad ? UIKeyboardTypeNumberPad : UIKeyboardTypeDefault;
-    _passwordField.inputAccessoryView = usesNumberPad ? [self numberPadToolbar] : nil;
-    _connectionState.text=live?@"Bật Chia sẻ trực tiếp trên A11 rồi nhập IP, cổng và mật khẩu.":sender.selectedSegmentIndex==3?@"A11 → Phát mẫu → Mã hóa TLS. Dán mật khẩu TLS 64 ký tự rồi Kết nối.":secure?@"A11 → Phát mẫu → Mẫu TLS. Dán mật khẩu TLS 64 ký tự, nhập IP/cổng rồi Kết nối.":sample?@"A11 → Codec → Phát mẫu. Nhập mã 8 số đang hiển thị rồi nhấn Kết nối.":@"Chưa kết nối";
-}
-- (void)runNetworkSample {
-    if(_probeRunning||_session){_connectionState.text=@"Ngắt phiên hiện tại trước khi thử H.264.";return;}
-    [self.view endEditing:YES];
-    NSString *host=[_hostField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    BOOL runtime=_videoMode.selectedSegmentIndex>=3;
-    BOOL live=_videoMode.selectedSegmentIndex==4;
-    BOOL secure=_videoMode.selectedSegmentIndex>=2;
-    NSString *rawPassword=_passwordField.text?:@"";
-    NSString *code=live?rawPassword:[rawPassword stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSUInteger passwordBytes=[code lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    BOOL validLivePassword=passwordBytes>=16&&passwordBytes<=128&&
-        [code rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location==NSNotFound;
-    BOOL validPassword=live?validLivePassword:secure?(code.length==64&&[code rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet]].location==NSNotFound):(code.length==8&&[code rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location==NSNotFound);
-    NSInteger port=_portField.text.integerValue;
-    struct in_addr address;
-    if(inet_pton(AF_INET,host.UTF8String,&address)!=1||port<1024||port>65535||
-        ![_portField.text isEqualToString:@(port).stringValue]||!validPassword) {
-        _connectionState.text=live?@"Nhập IPv4, cổng và mật khẩu chia sẻ anh đặt trên A11.":secure?@"Nhập IPv4, cổng 5902 và mật khẩu TLS gồm 64 ký tự hex trên A11.":@"Nhập IPv4, cổng thử (mặc định 5902) và mã 8 số trên TrollVNC → Phát mẫu.";
-        return;
-    }
-    _videoMode.enabled=NO;
-    _probeRunning=YES;self.probeCancelled=NO;
-    _probeButton.enabled=NO;_rawProbeButton.enabled=NO;_connectButton.enabled=NO;
-    _probePreview.image=nil;_probePreview.hidden=YES;
-    [(AVSampleBufferDisplayLayer *)self.encodedPreview.layer flushAndRemoveImage];
-    self.encodedPreview.hidden=!runtime;
-    _probeState.text=@"Đang kết nối để nhận mẫu H.264…";
-    _connectionState.text=@"Đang thử H.264 trong mục Cài đặt.";
-    self.selectedViewController=_settingsVC;
-    __weak typeof(self) weak=self;
-    TVRunH264NetworkSample(host,(uint16_t)port,code,secure,runtime,live,^(NSString *line){[weak addLog:line];},
-        ^BOOL{return !weak||weak.probeCancelled;},^(UIImage *frame,unsigned number){
-            dispatch_async(dispatch_get_main_queue(),^{
-                MainController *me=weak;if(!me||!me.probeRunning||me.probeCancelled)return;
-                me.probeState.text=[NSString stringWithFormat:@"Đang nhận H.264 · %u/120 khung",number];
-                me.probePreview.image=frame;me.probePreview.hidden=NO;
-            });
-        },^BOOL(CVPixelBufferRef pixel,unsigned number){
-            __block BOOL queued=NO;
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                MainController *me=weak;
-                if(!me||!me.probeRunning||me.probeCancelled)return;
-                queued=tv104ShowPixel((AVSampleBufferDisplayLayer *)me.encodedPreview.layer,pixel);
-                if(number==1||number%5==0)
-                    me.probeState.text=[NSString stringWithFormat:@"Đã giải mã %u/%u khung",number,live?600U:120U];
-            });
-            return queued;
-        },^(BOOL pass,NSString *summary,UIImage *preview){
-            MainController *me=weak;if(!me)return;
-            if(runtime){
-                if(!pass)[(AVSampleBufferDisplayLayer *)me.encodedPreview.layer flushAndRemoveImage];
-                me.encodedPreview.hidden=!pass;
-            }
-            if(secure)me.passwordField.text=@"";
-            me.probeRunning=NO;me.videoMode.enabled=YES;me.probeButton.enabled=YES;me.rawProbeButton.enabled=YES;me.connectButton.enabled=YES;
-            me.probeState.text=summary;me.probePreview.image=pass&&!runtime?preview:nil;me.probePreview.hidden=me.probePreview.image==nil;
-            me.connectionState.text=pass?(live?@"Chia sẻ trực tiếp: PASS":@"Thử H.264 qua RFB: PASS"):@"Xem kết quả thử H.264 trong mục Cài đặt.";
-        });
-}
-- (void)runDecoderProbe {
-    if (_probeRunning) return;
-    if (_session) { _probeState.text=@"Ngắt kết nối RFB trước khi kiểm thử."; return; }
-    _probeRunning=YES;self.probeCancelled=NO;_probeButton.enabled=NO;_rawProbeButton.enabled=NO;_connectButton.enabled=NO;
-    self.encodedPreview.hidden=YES;
-    _probeState.text=@"Đang giải mã video mẫu…";_probePreview.hidden=YES;_probePreview.image=nil;
-    __weak typeof(self) weak=self;
-    [self addLog:@"V10.1 LAB A14 Open H.264 50 frozen fixture 120 frames; network=none"];
-    TVRunH264DecoderProbe(^(NSString *line){[weak addLog:line];},^BOOL{return !weak||weak.probeCancelled;},^(BOOL pass,NSString *summary,UIImage *preview){
-        MainController *me=weak;if(!me)return;
-        me.probeRunning=NO;me.videoMode.enabled=YES;me.probeButton.enabled=YES;me.rawProbeButton.enabled=YES;me.connectButton.enabled=YES;
-        me.probeState.text=summary;me.probePreview.image=preview;me.probePreview.hidden=(preview==nil);
-        [me addLog:pass?@"Decoder Probe: PASS":@"Decoder Probe: FAIL"];
-    });
-}
-- (void)runRawProbe {
-    if(_probeRunning)return;
-    if(_session){_probeState.text=@"Ngắt kết nối RFB trước khi kiểm thử.";return;}
-    _probeRunning=YES;self.probeCancelled=NO;_probeButton.enabled=NO;_rawProbeButton.enabled=NO;_connectButton.enabled=NO;
-    self.encodedPreview.hidden=YES;
-    _probeState.text=@"Đang kiểm thử bộ đệm BGRA nội bộ…";_probePreview.hidden=YES;_probePreview.image=nil;
-    [self addLog:[NSString stringWithFormat:@"V10.1 LAB caseID=TVNC-BGRA-COPY-001 runID=%@ role=A14 synthetic-only 120 frames 628x1116; network=none",NSUUID.UUID.UUIDString]];
-    __weak typeof(self) weak=self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        @autoreleasepool {
-            const int w=628,h=1116,n=120;const size_t bytes=(size_t)w*h*4;
-            NSMutableData *src=[NSMutableData dataWithLength:bytes],*dst=[NSMutableData dataWithLength:bytes];
-            unsigned copied=0;double genSum=0,copySum=0,copyMax=0;
-            NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
-            if(src&&dst)for(int i=0;i<n&&!weak.probeCancelled&&NSProcessInfo.processInfo.systemUptime-start<20;i++){
-                NSTimeInterval g=NSProcessInfo.processInfo.systemUptime;
-                uint32_t *pixels=src.mutableBytes;
-                for(int y=0;y<h;y++)for(int x=0;x<w;x++){
-                    unsigned band=((x+i*5)/80+(y/140))&7;
-                    pixels[y*w+x]=0xff000000U|((band&1)?0x00e00000U:0)|((band&2)?0x0000e000U:0)|((band&4)?0x000000e0U:0);
-                }
-                genSum+=(NSProcessInfo.processInfo.systemUptime-g)*1000;
-                NSTimeInterval t=NSProcessInfo.processInfo.systemUptime;
-                memcpy(dst.mutableBytes,src.bytes,bytes);
-                double ms=(NSProcessInfo.processInfo.systemUptime-t)*1000;copySum+=ms;copyMax=MAX(copyMax,ms);
-                if(memcmp(dst.bytes,src.bytes,bytes))break;
-                copied++;
-            }
-            BOOL pass=copied==n;
-            NSString *summary=[NSString stringWithFormat:@"V10 RAW SUMMARY result=%@ copied=%u rawBGRABytes=%llu avgGenerateMs=%.2f avgCopyMs=%.2f maxCopyMs=%.2f elapsed=%.3fs network=none",pass?@"PASS":@"FAIL",copied,(unsigned long long)copied*bytes,copied?genSum/copied:0,copied?copySum/copied:0,copyMax,NSProcessInfo.processInfo.systemUptime-start];
-            dispatch_async(dispatch_get_main_queue(),^{
-                MainController *me=weak;if(!me)return;me.probeRunning=NO;me.videoMode.enabled=YES;me.probeButton.enabled=YES;me.rawProbeButton.enabled=YES;me.connectButton.enabled=YES;
-                me.probeState.text=[NSString stringWithFormat:@"%@ · %u/120 khung BGRA · %.2f ms/copy",pass?@"PASS":@"FAIL",copied,copied?copySum/copied:0];[me addLog:summary];
-            });
-        }
-    });
-}
 - (void)viewOnlyChanged:(UISwitch*)sw{[_canvas releaseTouch];_canvas.viewOnly=sw.on;[self addLog:sw.on?@"Chế độ chỉ xem":@"Chế độ điều khiển"];}
 - (void)addLog:(NSString*)message{
     if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{[self addLog:message];});return;}
     NSDateFormatter*f=[NSDateFormatter new];f.dateFormat=@"HH:mm:ss.SSS";[_entries addObject:[NSString stringWithFormat:@"[%@] %@",[f stringFromDate:NSDate.date],message]];if(_entries.count>500)[_entries removeObjectAtIndex:0];_logs.text=[_entries componentsJoinedByString:@"\n"];if(_logs.text.length)[_logs scrollRangeToVisible:NSMakeRange(_logs.text.length-1,1)];
 }
 - (void)connect{
-    if(_probeRunning)return;
     [self.view endEditing:YES];if(_session){[self disconnect];return;}
-    if(_videoMode.selectedSegmentIndex!=0){[self runNetworkSample];return;}
     NSString*host=[_hostField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];int port=_portField.text.intValue;NSString*pw=_passwordField.text?:@"";
     if(!host.length||port<1||port>65535||!pw.length||[pw lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>8){[self addLog:@"IP/cổng/mật khẩu không hợp lệ"];_connectionState.text=@"Kiểm tra IP, cổng và mật khẩu (1–8 byte)";return;}
     [[NSUserDefaults standardUserDefaults]setObject:host forKey:@"host"];[[NSUserDefaults standardUserDefaults]setObject:@(port).stringValue forKey:@"port"];
@@ -745,7 +564,6 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     _session = nil;
     _connected = NO;
     _reconnectPending = NO;
-    _videoMode.enabled = YES;
     _h264Switch.enabled = YES;
     [self clearRemoteCanvas];
     UIButtonConfiguration *configuration = _connectButton.configuration;
@@ -762,7 +580,6 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     session.useH264 = h264;
     self.session = session;
     _reconnectPending = NO;
-    _videoMode.enabled = NO;
     _h264Switch.enabled = NO;
     _connectionState.text = @"Đang kết nối…";
     [self addLog:[NSString stringWithFormat:@"Kết nối %@:%d", host, port]];
@@ -845,9 +662,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     }
     [self addLog:@"Yêu cầu ngắt kết nối"];
 }
-- (void)stopProbe{self.probeCancelled=YES;}
 - (void)backgrounded {
-    self.probeCancelled=YES;
     [_canvas releaseTouch];
     if (_reconnectPending) {
         [self finishRFBSession];
