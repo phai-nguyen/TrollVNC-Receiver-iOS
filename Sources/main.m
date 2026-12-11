@@ -229,7 +229,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     [self makeConnection];[self makeViewer];[self makeLogs];[self makeSettings];
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.5 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.6 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -246,11 +246,11 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     _passwordField=field(@"Mật khẩu VNC (tối đa 8 ký tự)",@"",YES);
     _connectionState=label(@"Chưa kết nối",15,YES);_connectionState.textColor=accent();
     _connectButton=button(@"Kết nối",self,@selector(connect));
-    _videoMode=[[UISegmentedControl alloc]initWithItems:@[@"RFB",@"Mẫu TCP",@"Mẫu TLS",@"Mã hóa TLS"]];
+    _videoMode=[[UISegmentedControl alloc]initWithItems:@[@"RFB",@"Mẫu TCP",@"Mẫu TLS",@"Mã hóa",@"Trực tiếp"]];
     _videoMode.selectedSegmentIndex=0;
     [_videoMode addTarget:self action:@selector(videoModeChanged:) forControlEvents:UIControlEventValueChanged];
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.5 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.6 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -281,7 +281,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     ((AVSampleBufferDisplayLayer *)_encodedPreview.layer).videoGravity=AVLayerVideoGravityResizeAspect;
     [_encodedPreview.heightAnchor constraintEqualToConstant:240].active=YES;
     _encodedPreview.hidden=YES;
-    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.5\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.6\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
 }
 - (void)openLiveCast {
     if(_session||_probeRunning){_probeState.text=@"Ngắt RFB và kết thúc kiểm thử offline trước.";return;}
@@ -303,26 +303,32 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     if(_session||_probeRunning){sender.selectedSegmentIndex=sender.selectedSegmentIndex?0:1;return;}
     BOOL sample=sender.selectedSegmentIndex!=0;
     BOOL secure=sender.selectedSegmentIndex>=2;
+    BOOL live=sender.selectedSegmentIndex==4;
     if([_portField.text isEqualToString:@"5901"]||[_portField.text isEqualToString:@"5902"])
         _portField.text=sample?@"5902":@"5901";
     _passwordField.text=@"";
-    _passwordField.placeholder=secure?@"Mật khẩu TLS 64 ký tự trên A11":sample?@"Mã thử 8 số đang hiện trên A11":@"Mật khẩu VNC (tối đa 8 ký tự)";
+    _passwordField.placeholder=live?@"Mật khẩu anh đặt trên A11":secure?@"Mật khẩu TLS 64 ký tự trên A11":sample?@"Mã thử 8 số đang hiện trên A11":@"Mật khẩu VNC (tối đa 8 ký tự)";
     _passwordField.keyboardType=sample&&!secure?UIKeyboardTypeNumberPad:UIKeyboardTypeDefault;
-    _connectionState.text=sender.selectedSegmentIndex==3?@"A11 → Phát mẫu → Mã hóa TLS. Dán mật khẩu TLS 64 ký tự rồi Kết nối.":secure?@"A11 → Phát mẫu → Mẫu TLS. Dán mật khẩu TLS 64 ký tự, nhập IP/cổng rồi Kết nối.":sample?@"A11 → Codec → Phát mẫu. Nhập mã 8 số đang hiển thị rồi nhấn Kết nối.":@"Chưa kết nối";
+    _connectionState.text=live?@"Bật Chia sẻ trực tiếp trên A11 rồi nhập IP, cổng và mật khẩu.":sender.selectedSegmentIndex==3?@"A11 → Phát mẫu → Mã hóa TLS. Dán mật khẩu TLS 64 ký tự rồi Kết nối.":secure?@"A11 → Phát mẫu → Mẫu TLS. Dán mật khẩu TLS 64 ký tự, nhập IP/cổng rồi Kết nối.":sample?@"A11 → Codec → Phát mẫu. Nhập mã 8 số đang hiển thị rồi nhấn Kết nối.":@"Chưa kết nối";
 }
 - (void)runNetworkSample {
     if(_probeRunning||_session){_connectionState.text=@"Ngắt phiên hiện tại trước khi thử H.264.";return;}
     [self.view endEditing:YES];
     NSString *host=[_hostField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    BOOL runtime=_videoMode.selectedSegmentIndex==3;
+    BOOL runtime=_videoMode.selectedSegmentIndex>=3;
+    BOOL live=_videoMode.selectedSegmentIndex==4;
     BOOL secure=_videoMode.selectedSegmentIndex>=2;
-    NSString *code=[(_passwordField.text?:@"") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    BOOL validPassword=secure?(code.length==64&&[code rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet]].location==NSNotFound):(code.length==8&&[code rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location==NSNotFound);
+    NSString *rawPassword=_passwordField.text?:@"";
+    NSString *code=live?rawPassword:[rawPassword stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSUInteger passwordBytes=[code lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    BOOL validLivePassword=passwordBytes>=16&&passwordBytes<=128&&
+        [code rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location==NSNotFound;
+    BOOL validPassword=live?validLivePassword:secure?(code.length==64&&[code rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet]].location==NSNotFound):(code.length==8&&[code rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location==NSNotFound);
     NSInteger port=_portField.text.integerValue;
     struct in_addr address;
     if(inet_pton(AF_INET,host.UTF8String,&address)!=1||port<1024||port>65535||
         ![_portField.text isEqualToString:@(port).stringValue]||!validPassword) {
-        _connectionState.text=secure?@"Nhập IPv4, cổng 5902 và mật khẩu TLS gồm 64 ký tự hex trên A11.":@"Nhập IPv4, cổng thử (mặc định 5902) và mã 8 số trên TrollVNC → Phát mẫu.";
+        _connectionState.text=live?@"Nhập IPv4, cổng và mật khẩu chia sẻ anh đặt trên A11.":secure?@"Nhập IPv4, cổng 5902 và mật khẩu TLS gồm 64 ký tự hex trên A11.":@"Nhập IPv4, cổng thử (mặc định 5902) và mã 8 số trên TrollVNC → Phát mẫu.";
         return;
     }
     _videoMode.enabled=NO;
@@ -335,7 +341,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     _connectionState.text=@"Đang thử H.264 trong mục Cài đặt.";
     self.selectedViewController=_settingsVC;
     __weak typeof(self) weak=self;
-    TVRunH264NetworkSample(host,(uint16_t)port,code,secure,runtime,^(NSString *line){[weak addLog:line];},
+    TVRunH264NetworkSample(host,(uint16_t)port,code,secure,runtime,live,^(NSString *line){[weak addLog:line];},
         ^BOOL{return !weak||weak.probeCancelled;},^(UIImage *frame,unsigned number){
             dispatch_async(dispatch_get_main_queue(),^{
                 MainController *me=weak;if(!me||!me.probeRunning||me.probeCancelled)return;
@@ -349,7 +355,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
                 if(!me||!me.probeRunning||me.probeCancelled)return;
                 queued=tv104ShowPixel((AVSampleBufferDisplayLayer *)me.encodedPreview.layer,pixel);
                 if(number==1||number%5==0)
-                    me.probeState.text=[NSString stringWithFormat:@"Đã giải mã %u/120 khung",number];
+                    me.probeState.text=[NSString stringWithFormat:@"Đã giải mã %u/%u khung",number,live?600U:120U];
             });
             return queued;
         },^(BOOL pass,NSString *summary,UIImage *preview){
@@ -361,7 +367,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
             if(secure)me.passwordField.text=@"";
             me.probeRunning=NO;me.videoMode.enabled=YES;me.probeButton.enabled=YES;me.rawProbeButton.enabled=YES;me.connectButton.enabled=YES;
             me.probeState.text=summary;me.probePreview.image=pass&&!runtime?preview:nil;me.probePreview.hidden=me.probePreview.image==nil;
-            me.connectionState.text=pass?@"Thử H.264 qua RFB: PASS":@"Xem kết quả thử H.264 trong mục Cài đặt.";
+            me.connectionState.text=pass?(live?@"Chia sẻ trực tiếp: PASS":@"Thử H.264 qua RFB: PASS"):@"Xem kết quả thử H.264 trong mục Cài đặt.";
         });
 }
 - (void)runDecoderProbe {

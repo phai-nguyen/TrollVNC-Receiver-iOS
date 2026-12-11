@@ -36,7 +36,7 @@ static UIImage *tv101Preview(CVPixelBufferRef pixelBuffer) {
 }
 // Runs synchronously on the caller's diagnostic worker. The receiver supplies I/O for the sample session.
 static BOOL TV101RunSample(NSString *role, void (^say)(NSString *), BOOL (^cancelled)(void),
-                           UIImage **preview, NSString **summary,
+                           UIImage **preview, NSString **summary, unsigned targetFrames,
                            NSData *(^readUpdate)(NSData *,unsigned), BOOL (^finished)(void),
                            void (^showFrame)(UIImage *,unsigned),
                            BOOL (^renderFrame)(CVPixelBufferRef,unsigned),
@@ -74,20 +74,20 @@ static BOOL TV101RunSample(NSString *role, void (^say)(NSString *), BOOL (^cance
     int read=0;
     while (!failed) {
         @autoreleasepool {
-        if ((cancelled&&cancelled()) || NSProcessInfo.processInfo.systemUptime-start>(runtime?30:20)) {
+        if ((cancelled&&cancelled()) || NSProcessInfo.processInfo.systemUptime-start>(targetFrames==TV105FramesLimit?60:runtime?30:20)) {
             stopped=YES;reason=@"cancelled-or-timeout";break;
         }
         TV101Rect rect={0};
         NSData *packet=nil;
         if(runtime){
-            if(updates==TV104Frames)break;
+            if(updates==targetFrames)break;
             packet=readUpdate(nil,updates);
             size_t offset=0;
             if(!packet||tv101ReadUpdate(packet.bytes,packet.length,&offset,&rect)!=1||
                 offset!=packet.length||!rect.length){
                 failed=YES;reason=@"update-framing";break;
             }
-            uint32_t expectedReset=updates==0?2:updates==TV104Frames/2?1:0;
+            uint32_t expectedReset=updates==0?2:updates==targetFrames/2?1:0;
             if((rect.flags&3U)!=expectedReset){failed=YES;reason=@"reset-profile";break;}
             updates++;
         } else {
@@ -142,7 +142,7 @@ static BOOL TV101RunSample(NSString *role, void (^say)(NSString *), BOOL (^cance
             } else if (type!=9) {failed=YES;reason=@"nal-outside-fixture-subset";break;}
         }
         if (failed) break;
-        if (nr<0 || !vcl || !sps || !pps || frames>=120 || (!session&&!idr)) {failed=YES;reason=@"annexb-or-context";break;}
+        if (nr<0 || !vcl || !sps || !pps || frames>=targetFrames || (!session&&!idr)) {failed=YES;reason=@"annexb-or-context";break;}
         OSStatus st=noErr;
         if (!session) {
             const uint8_t *sets[]={sps.bytes,pps.bytes}; size_t sizes[]={sps.length,pps.length};
@@ -205,19 +205,19 @@ static BOOL TV101RunSample(NSString *role, void (^say)(NSString *), BOOL (^cance
         NSMutableString *hex=[NSMutableString stringWithCapacity:64];
         for(unsigned i=0;i<sizeof(digest);i++)[hex appendFormat:@"%02x",digest[i]];
         stopped|=cancelled&&cancelled();
-        BOOL complete=!failed&&!stopped&&frames==TV104Frames&&updates==TV104Frames&&
-            out.callbacks==TV104Frames&&out.images==TV104Frames&&!out.errors&&resetAll==1&&resetContext==1;
+        BOOL complete=!failed&&!stopped&&frames==targetFrames&&updates==targetFrames&&
+            out.callbacks==targetFrames&&out.images==targetFrames&&!out.errors&&resetAll==1&&resetContext==1;
         BOOL end=complete&&finishRuntime(frames,runtimeBytes,digest);
         stopped|=cancelled&&cancelled();
         BOOL pass=end&&!stopped;
         if(stopped)reason=@"cancelled-or-timeout";
         else if(!end&&!failed)reason=complete?@"end-mismatch":@"count-or-reset";
-        log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%@ decoded=%u/120 updates=%u callbacks=%u errors=%u resets=%u enqueued=%u bitstreamBytes=%llu bitstreamSHA256=%@ endVerified=%d avgDecodeMs=%.2f maxDecodeMs=%.2f elapsed=%.3fs hardwareActive=%@",
-            pass?@"PASS":stopped?@"CANCELLED":@"FAIL",reason,out.images,updates,out.callbacks,out.errors,
+        log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%@ decoded=%u/%u updates=%u callbacks=%u errors=%u resets=%u enqueued=%u bitstreamBytes=%llu bitstreamSHA256=%@ endVerified=%d avgDecodeMs=%.2f maxDecodeMs=%.2f elapsed=%.3fs hardwareActive=%@",
+            pass?@"PASS":stopped?@"CANCELLED":@"FAIL",reason,out.images,targetFrames,updates,out.callbacks,out.errors,
             resetAll+resetContext,enqueued,(unsigned long long)runtimeBytes,hex,end,
             frames?sumMs/frames:0,maxMs,NSProcessInfo.processInfo.systemUptime-start,hardwareActive]);
-        if(summary)*summary=[NSString stringWithFormat:@"%@ · %u/120 khung · hiển thị đã xếp %u\nHardware active: %@",
-            pass?@"PASS":stopped?@"Đã dừng":@"FAIL",out.images,enqueued,hardwareActive];
+        if(summary)*summary=[NSString stringWithFormat:@"%@ · %u/%u khung · hiển thị đã xếp %u\nHardware active: %@",
+            pass?@"PASS":stopped?@"Đã dừng":@"FAIL",out.images,targetFrames,enqueued,hardwareActive];
         return pass;
     }
     if(readUpdate) {
@@ -240,5 +240,5 @@ static BOOL TV101RunFixture(NSString *role, void (^log)(NSString *), BOOL (^canc
                             UIImage **preview, NSString **summary,
                             NSData *(^readUpdate)(NSData *,unsigned), BOOL (^finished)(void),
                             void (^showFrame)(UIImage *,unsigned)) {
-    return TV101RunSample(role,log,cancelled,preview,summary,readUpdate,finished,showFrame,nil,nil);
+    return TV101RunSample(role,log,cancelled,preview,summary,TV104Frames,readUpdate,finished,showFrame,nil,nil);
 }

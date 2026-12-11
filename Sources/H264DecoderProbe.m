@@ -14,13 +14,14 @@ void TVRunH264DecoderProbe(void (^log)(NSString *), BOOL (^cancelled)(void), voi
 #import "TV102SampleAuth.inc"
 #import "TV103TLS.inc"
 #import "TV103Finish.h"
+#import "TV105Password.inc"
 
 static int tv102ReceiverCancelled(void *context) {
     BOOL (^cancelled)(void)=(__bridge BOOL (^)(void))context;
     return cancelled&&cancelled();
 }
 
-void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,BOOL secure,BOOL runtime,void (^say)(NSString *),
+void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,BOOL secure,BOOL runtime,BOOL live,void (^say)(NSString *),
                            BOOL (^cancelled)(void),void (^showFrame)(UIImage *,unsigned),
                            BOOL (^renderFrame)(CVPixelBufferRef,unsigned),
                            void (^completion)(BOOL,NSString *,UIImage *)) {
@@ -28,9 +29,9 @@ void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,BOOL sec
         @autoreleasepool {
             char token[TV102_ID_BYTES+1]={0};
             TV103TLS *tls=nil;
-            TV102Socket wire={.runtime=runtime,.fd=secure?-1:socket(AF_INET,SOCK_STREAM,0),.cancelled=tv102ReceiverCancelled,.context=(__bridge void *)cancelled};
+            TV102Socket wire={.runtime=runtime,.live=live,.fd=secure?-1:socket(AF_INET,SOCK_STREAM,0),.cancelled=tv102ReceiverCancelled,.context=(__bridge void *)cancelled};
             const char *error=NULL;
-            NSData *key=secure?tv103Key(code):nil;
+            NSData *key=live?tv105PasswordKey(code):secure?tv103Key(code):nil;
             NSString *inner=secure&&key?tv103InnerCode(key):code;
             if(runtime&&!secure)error="tls-required";
             else if(secure){
@@ -51,19 +52,20 @@ void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,BOOL sec
             NSString *sessionID=token[0]?@(token):@"unassigned";
             void (^log)(NSString *)=^(NSString *line){
                 if(secure)line=[line stringByReplacingOccurrencesOfString:@"network=RFB3.8-TCP" withString:@"network=RFB3.8-TLS"];
-                if(say)say([NSString stringWithFormat:@"%@ RFB50 caseID=%s sessionID=%@ role=A14 %@",runtime?@"V10.4":@"V10.2",runtime?TV104Case:TV101_CASE_ID,sessionID,line]);
+                if(say)say([NSString stringWithFormat:@"%@ RFB50 caseID=%s sessionID=%@ role=A14 %@",live?@"V10.5":runtime?@"V10.4":@"V10.2",live?TV105_CASE:runtime?TV104Case:TV101_CASE_ID,sessionID,line]);
             };
-            if(secure)log([NSString stringWithFormat:@"TLS_STATUS testCaseID=%s ready=%d version=%@ cipher=%@ auth=PSK256 detail=%@",runtime?TV104Case:"TVNC-TLS50-001",!error,!error?@"TLS1.2":@"unverified",!error?@"0x00a8":@"unverified",tls.failure?:@"none"]);
+            if(secure)log([NSString stringWithFormat:@"TLS_STATUS testCaseID=%s ready=%d version=%@ cipher=%@ auth=%@ detail=%@",live?TV105_CASE:runtime?TV104Case:"TVNC-TLS50-001",!error,!error?@"TLS1.2":@"unverified",!error?@"0x00a8":@"unverified",live?@"password-PSK":@"PSK256",tls.failure?:@"none"]);
             if(error) {
                 BOOL stopped=cancelled&&cancelled();
                 log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%s",stopped?@"CANCELLED":@"FAIL",error]);
                 if(stopped)summary=@"Đã dừng bài thử.";
+                else if(live)summary=@"Chưa kết nối được. Kiểm tra mật khẩu anh đặt và màn hình Chia sẻ trực tiếp trên A11.";
                 else if(!strcmp(error,"wrong-code"))summary=@"Mã thử chưa khớp. Xem mã 8 số đang hiện trên A11 và thử Kết nối lại.";
                 else summary=[NSString stringWithFormat:@"Không kết nối được phiên mẫu (%s). Kiểm tra IPv4, cổng và màn hình Phát mẫu.",error];
             } else if(runtime) {
-                log(@"NEGOTIATED requestedEncoding=50 input=disabled source=synthetic-runtime");
-                int64_t deadline=tv102Milliseconds()+30000;
-                pass=TV101RunSample(@"A14",log,cancelled,&preview,&summary,
+                log(live?@"NEGOTIATED requestedEncoding=50 input=disabled source=replaykit-app":@"NEGOTIATED requestedEncoding=50 input=disabled source=synthetic-runtime");
+                int64_t deadline=tv102Milliseconds()+(live?60000:30000);
+                pass=TV101RunSample(@"A14",log,cancelled,&preview,&summary,live?TV105FramesLimit:TV104Frames,
                     ^NSData *(NSData *unused,unsigned index){
                         uint8_t header[TV104HeaderBytes];
                         uint32_t length=0,flags=0;
