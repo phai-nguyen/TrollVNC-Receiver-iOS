@@ -63,12 +63,12 @@ jobs:
           plutil -lint "$app/Info.plist"
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.4.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.4.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.5.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.5.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.4
+          name: TrollVNC-Receiver-v0.3.5
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

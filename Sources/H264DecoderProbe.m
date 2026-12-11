@@ -20,18 +20,20 @@ static int tv102ReceiverCancelled(void *context) {
     return cancelled&&cancelled();
 }
 
-void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,BOOL secure,void (^say)(NSString *),
+void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,BOOL secure,BOOL runtime,void (^say)(NSString *),
                            BOOL (^cancelled)(void),void (^showFrame)(UIImage *,unsigned),
+                           BOOL (^renderFrame)(CVPixelBufferRef,unsigned),
                            void (^completion)(BOOL,NSString *,UIImage *)) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
             char token[TV102_ID_BYTES+1]={0};
             TV103TLS *tls=nil;
-            TV102Socket wire={.fd=secure?-1:socket(AF_INET,SOCK_STREAM,0),.cancelled=tv102ReceiverCancelled,.context=(__bridge void *)cancelled};
+            TV102Socket wire={.runtime=runtime,.fd=secure?-1:socket(AF_INET,SOCK_STREAM,0),.cancelled=tv102ReceiverCancelled,.context=(__bridge void *)cancelled};
             const char *error=NULL;
             NSData *key=secure?tv103Key(code):nil;
             NSString *inner=secure&&key?tv103InnerCode(key):code;
-            if(secure){
+            if(runtime&&!secure)error="tls-required";
+            else if(secure){
                 if(!key)error="tls-password";
                 else{
                     tls=tv103Connect(host,port,key,cancelled);
@@ -49,15 +51,34 @@ void TVRunH264NetworkSample(NSString *host,uint16_t port,NSString *code,BOOL sec
             NSString *sessionID=token[0]?@(token):@"unassigned";
             void (^log)(NSString *)=^(NSString *line){
                 if(secure)line=[line stringByReplacingOccurrencesOfString:@"network=RFB3.8-TCP" withString:@"network=RFB3.8-TLS"];
-                if(say)say([NSString stringWithFormat:@"V10.2 RFB50 caseID=%s sessionID=%@ role=A14 %@",TV101_CASE_ID,sessionID,line]);
+                if(say)say([NSString stringWithFormat:@"%@ RFB50 caseID=%s sessionID=%@ role=A14 %@",runtime?@"V10.4":@"V10.2",runtime?TV104Case:TV101_CASE_ID,sessionID,line]);
             };
-            if(secure)log([NSString stringWithFormat:@"TLS_STATUS testCaseID=TVNC-TLS50-001 ready=%d version=%@ cipher=%@ auth=PSK256 detail=%@",!error,!error?@"TLS1.2":@"unverified",!error?@"0x00a8":@"unverified",tls.failure?:@"none"]);
+            if(secure)log([NSString stringWithFormat:@"TLS_STATUS testCaseID=%s ready=%d version=%@ cipher=%@ auth=PSK256 detail=%@",runtime?TV104Case:"TVNC-TLS50-001",!error,!error?@"TLS1.2":@"unverified",!error?@"0x00a8":@"unverified",tls.failure?:@"none"]);
             if(error) {
                 BOOL stopped=cancelled&&cancelled();
                 log([NSString stringWithFormat:@"SUMMARY result=%@ reason=%s",stopped?@"CANCELLED":@"FAIL",error]);
                 if(stopped)summary=@"Đã dừng bài thử.";
                 else if(!strcmp(error,"wrong-code"))summary=@"Mã thử chưa khớp. Xem mã 8 số đang hiện trên A11 và thử Kết nối lại.";
                 else summary=[NSString stringWithFormat:@"Không kết nối được phiên mẫu (%s). Kiểm tra IPv4, cổng và màn hình Phát mẫu.",error];
+            } else if(runtime) {
+                log(@"NEGOTIATED requestedEncoding=50 input=disabled source=synthetic-runtime");
+                int64_t deadline=tv102Milliseconds()+30000;
+                pass=TV101RunSample(@"A14",log,cancelled,&preview,&summary,
+                    ^NSData *(NSData *unused,unsigned index){
+                        uint8_t header[TV104HeaderBytes];
+                        uint32_t length=0,flags=0;
+                        if(!tv102RequestUpdate(wire,index,deadline)||
+                            !tv102Read(wire,header,sizeof(header),deadline)||
+                            !tv104ReadHeader(header,&length,&flags))return nil;
+                        NSMutableData *packet=[NSMutableData dataWithLength:sizeof(header)+length];
+                        memcpy(packet.mutableBytes,header,sizeof(header));
+                        if(!tv102Read(wire,(uint8_t *)packet.mutableBytes+sizeof(header),length,deadline))return nil;
+                        if(index==0)log(@"FIRST_UPDATE encoding=50");
+                        return packet;
+                    },nil,nil,renderFrame,
+                    ^BOOL(unsigned count,uint64_t bytes,const uint8_t *digest){
+                        return tv104Finish(wire,0,count,bytes,digest,tv102Milliseconds()+5000);
+                    });
             } else {
                 log(@"NEGOTIATED requestedEncoding=50 input=disabled");
                 int64_t deadline=tv102Milliseconds()+20000;
