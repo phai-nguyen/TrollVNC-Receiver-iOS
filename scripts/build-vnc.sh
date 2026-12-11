@@ -2,6 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+git -C VNCSource apply "$root/scripts/libvncclient-openh264.patch"
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 test -f Vendor/include/jpeg/jpeglib.h
 test -f Vendor/lib/libjpeg.a

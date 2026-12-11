@@ -8,6 +8,9 @@
 #import <stdlib.h>
 #import <string.h>
 #import <math.h>
+#import <AVFoundation/AVFoundation.h>
+#import "TV106Decoder.h"
+#import "TV101OpenH264.h"
 
 @class VNCSession;
 static char sessionTag;
@@ -17,9 +20,14 @@ static char sessionTag;
     atomic_bool _cancel;
     BOOL _framePending;
     CFTimeInterval _lastFrame;
+    BOOL _videoRect, _rawRect, _displayingH264;
+    unsigned _videoFrames, _decodeDrops, _pointerEvents, _keyEvents;
 }
 @property(nonatomic,copy) NSString *host,*password;
 @property(nonatomic) int port;
+@property(nonatomic) BOOL useH264;
+@property(nonatomic,strong) TV106Decoder *decoder;
+@property(nonatomic,copy) void (^video)(CVPixelBufferRef, int, int, BOOL);
 @property(nonatomic,strong) NSMutableArray<NSArray<NSNumber *> *> *events;
 @property(nonatomic,copy) void (^frame)(UIImage *, int, int);
 @property(nonatomic,copy) void (^status)(NSString *, BOOL);
@@ -37,13 +45,81 @@ static rfbBool allocFB(rfbClient *cl) {
     size_t count=(size_t)cl->width*cl->height*4;
     uint8_t *p=calloc(1,count); if(!p) return FALSE;
     free(s->_pixels); s->_pixels=p; cl->frameBuffer=p;
+    [s.decoder reset];
+    s->_videoRect = s->_rawRect = NO;
     s.log([NSString stringWithFormat:@"Framebuffer: %d × %d",cl->width,cl->height]);
     return TRUE;
 }
-static void rectUpdate(rfbClient *cl,int x,int y,int w,int h) { (void)cl;(void)x;(void)y;(void)w;(void)h; }
+static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect) {
+    VNCSession *session = owner(cl);
+    if (!session.useH264 || rect->encoding != 50 || rect->r.x || rect->r.y ||
+        rect->r.w != cl->width || rect->r.h != cl->height ||
+        (size_t)cl->width * cl->height > 3000000) return FALSE;
+    uint8_t header[8];
+    if (!ReadFromRFBServer(cl, (char *)header, sizeof(header))) return FALSE;
+    uint32_t size = tv101BE32(header), flags = tv101BE32(header + 4);
+    if (size > TV101_MAX_AU) return FALSE;
+    session->_videoRect = YES;
+    if (!size) {
+        if (flags & 3) [session.decoder reset];
+        return TRUE;
+    }
+    NSMutableData *payload = [NSMutableData dataWithLength:size];
+    if (!ReadFromRFBServer(cl, payload.mutableBytes, size)) return FALSE;
+    CVPixelBufferRef pixel = [session.decoder copyFrame:payload flags:flags width:cl->width height:cl->height];
+    if (!pixel) {
+        if (++session->_decodeDrops == 1 || session->_decodeDrops % 60 == 0)
+            session.log(@"V10.6 RFB50 đang chờ khung khóa sau lỗi giải mã");
+        [session.decoder reset];
+        return TRUE;
+    }
+    session->_displayingH264 = YES;
+    unsigned count = ++session->_videoFrames;
+    if (count == 1 || count % 120 == 0)
+        session.log([NSString stringWithFormat:@"V10.6 RFB50 encoding=50 decoded=%u hardwareActive=%ld pointer=%u key=%u",
+            count, (long)session.decoder.hardwareActive, session->_pointerEvents, session->_keyEvents]);
+    BOOL queued = NO;
+    @synchronized(session) {
+        if (!session->_framePending) {
+            session->_framePending = YES;
+            queued = YES;
+        }
+    }
+    if (queued) {
+        int w = cl->width, h = cl->height;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!atomic_load(&session->_cancel)) session.video(pixel, w, h, (flags & 3) != 0);
+            CVPixelBufferRelease(pixel);
+            @synchronized(session) { session->_framePending = NO; }
+        });
+    } else {
+        CVPixelBufferRelease(pixel);
+    }
+    return TRUE;
+}
+
+static rfbClientProtocolExtension tv106ClientExtension = {
+    .handleEncoding = openH264Rect
+};
+
+static void rectUpdate(rfbClient *cl,int x,int y,int w,int h) {
+    VNCSession *session = owner(cl);
+    if (session->_videoRect) return;
+    session->_rawRect = YES;
+}
 static void finishFrame(rfbClient *cl) {
     VNCSession *s=owner(cl);
     if(!s || !cl->frameBuffer || atomic_load(&s->_cancel)) return;
+    if (s.useH264) {
+        BOOL pixels = s->_rawRect && !s->_videoRect;
+        s->_videoRect = s->_rawRect = NO;
+        if (!pixels) return;
+        if (s->_displayingH264) {
+            s.log(@"V10.6 RFB50 fallback=image-rfb");
+            s->_displayingH264 = NO;
+            [s.decoder reset];
+        }
+    }
     CFTimeInterval now=CACurrentMediaTime();
     @synchronized(s) { if(s->_framePending || now-s->_lastFrame<1.0/30.0) return; s->_framePending=YES;s->_lastFrame=now; }
     int w=cl->width,h=cl->height;
@@ -78,6 +154,11 @@ static void finishFrame(rfbClient *cl) {
 - (void)start {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool{
+            if (self.useH264) {
+                static dispatch_once_t once;
+                dispatch_once(&once, ^{ rfbClientRegisterExtension(&tv106ClientExtension); });
+                self.decoder = [TV106Decoder new];
+            }
             rfbClient *cl=rfbGetClient(8,3,4);
             if(!cl){self.status(@"Không thể tạo phiên VNC",NO);return;}
             rfbClientSetClientData(cl,&sessionTag,(__bridge void *)self);
@@ -85,7 +166,7 @@ static void finishFrame(rfbClient *cl) {
             cl->canHandleNewFBSize=TRUE;cl->connectTimeout=8;cl->readTimeout=8;
             cl->format.bitsPerPixel=32;cl->format.depth=24;cl->format.bigEndian=FALSE;cl->format.trueColour=TRUE;
             cl->format.redMax=255;cl->format.greenMax=255;cl->format.blueMax=255;cl->format.redShift=16;cl->format.greenShift=8;cl->format.blueShift=0;
-            cl->appData.encodingsString="tight zrle hextile copyrect raw";
+            cl->appData.encodingsString=self.useH264 ? "openh264 tight zrle hextile raw" : "tight zrle hextile copyrect raw";
             cl->appData.compressLevel=2;cl->appData.qualityLevel=7;
             // Require password authentication for this LAN-only baseline.
             const uint32_t auth[]={rfbVncAuth};SetClientAuthSchemes(cl,auth,1);
@@ -107,7 +188,11 @@ static void finishFrame(rfbClient *cl) {
                         if([e[0] intValue]==0){
                             int x=MAX(0,MIN(cl->width-1,[e[1] intValue])),y=MAX(0,MIN(cl->height-1,[e[2] intValue]));
                             if(!SendPointerEvent(cl,x,y,[e[3] intValue])){ok=NO;break;}
-                        }else if(!SendKeyEvent(cl,[e[1] unsignedIntValue],[e[2] boolValue])){ok=NO;break;}
+                            self->_pointerEvents++;
+                        } else {
+                            if(!SendKeyEvent(cl,[e[1] unsignedIntValue],[e[2] boolValue])){ok=NO;break;}
+                            self->_keyEvents++;
+                        }
                     }
                     if(!ok)break;
                     int n=WaitForMessage(cl,12000);
@@ -115,6 +200,10 @@ static void finishFrame(rfbClient *cl) {
                 }
             }
             if(ok)SendPointerEvent(cl,0,0,0);
+            if (self.useH264)
+                self.log([NSString stringWithFormat:@"V10.6 RFB50 ended decoded=%u drops=%u pointer=%u key=%u",
+                    self->_videoFrames, self->_decodeDrops, self->_pointerEvents, self->_keyEvents]);
+            [self.decoder reset];
             rfbClientCleanup(cl);free(self->_pixels);self->_pixels=NULL;
             self.status(atomic_load(&self->_cancel)?@"Đã ngắt kết nối":@"Mất kết nối",NO);
         }
@@ -124,6 +213,8 @@ static void finishFrame(rfbClient *cl) {
 
 @interface RemoteCanvas : UIView
 @property(nonatomic,strong) UIImage *image;
+@property(nonatomic,strong) AVSampleBufferDisplayLayer *videoLayer;
+- (void)showVideoPixel:(CVPixelBufferRef)pixel reset:(BOOL)reset;
 @property(nonatomic) int pixelW,pixelH;
 @property(nonatomic,copy) void (^pointer)(int,int,int);
 @property(nonatomic) BOOL viewOnly,active;
@@ -131,6 +222,8 @@ static void finishFrame(rfbClient *cl) {
 @property(nonatomic) CGPoint lastPixel;
 - (void)releaseTouch;
 @end
+static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef pixel);
+
 @implementation RemoteCanvas
 - (CGRect)imageRect {
     if(_pixelW<=0||_pixelH<=0)return CGRectZero;
@@ -138,8 +231,33 @@ static void finishFrame(rfbClient *cl) {
     CGSize z=CGSizeMake(_pixelW*f,_pixelH*f);
     return CGRectMake((self.bounds.size.width-z.width)/2,(self.bounds.size.height-z.height)/2,z.width,z.height);
 }
-- (void)setImage:(UIImage *)image {_image=image;[self setNeedsDisplay];}
-- (void)layoutSubviews {[super layoutSubviews];[self setNeedsDisplay];}
+- (void)setImage:(UIImage *)image {
+    _image=image;
+    if (_videoLayer) {
+        [_videoLayer flushAndRemoveImage];
+        _videoLayer.hidden = YES;
+    }
+    [self setNeedsDisplay];
+}
+- (void)showVideoPixel:(CVPixelBufferRef)pixel reset:(BOOL)reset {
+    if (!_videoLayer) {
+        _videoLayer = [AVSampleBufferDisplayLayer new];
+        _videoLayer.videoGravity = AVLayerVideoGravityResize;
+        [self.layer addSublayer:_videoLayer];
+    }
+    if (reset || _videoLayer.status == AVQueuedSampleBufferRenderingStatusFailed)
+        [_videoLayer flushAndRemoveImage];
+    _videoLayer.frame = [self imageRect];
+    _videoLayer.hidden = NO;
+    _image = nil;
+    [self setNeedsDisplay];
+    tv104ShowPixel(_videoLayer, pixel);
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _videoLayer.frame = [self imageRect];
+    [self setNeedsDisplay];
+}
 - (void)drawRect:(CGRect)rect { [[UIColor blackColor]setFill];UIRectFill(rect);[_image drawInRect:[self imageRect]]; }
 - (void)sendTouch:(UITouch *)t mask:(int)mask {
     CGRect r=[self imageRect];if(CGRectIsEmpty(r)||!_pointer)return;
@@ -149,7 +267,7 @@ static void finishFrame(rfbClient *cl) {
     _lastPixel=CGPointMake(x,y);_pointer(x,y,mask);
 }
 - (void)touchesBegan:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e {
-    if(_viewOnly||_active||!_image)return;UITouch *p=t.anyObject;
+    if(_viewOnly||_active||(!_image&&(!_videoLayer||_videoLayer.hidden)))return;UITouch *p=t.anyObject;
     if(!CGRectContainsPoint([self imageRect],[p locationInView:self]))return;
     _primary=p;_active=YES;[self sendTouch:p mask:1];
 }
@@ -221,6 +339,8 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
 @property(nonatomic,strong) TV104Preview *encodedPreview;
 @property(nonatomic) BOOL probeRunning;
 @property(nonatomic,strong) UISegmentedControl *videoMode;
+@property(nonatomic,strong) UISwitch *h264Switch;
+@property(nonatomic,strong) UIStackView *h264Row;
 @property(atomic) BOOL probeCancelled;
 @end
 @implementation MainController
@@ -229,7 +349,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     [self makeConnection];[self makeViewer];[self makeLogs];[self makeSettings];
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.6 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.7 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -249,8 +369,12 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     _videoMode=[[UISegmentedControl alloc]initWithItems:@[@"RFB",@"Mẫu TCP",@"Mẫu TLS",@"Mã hóa",@"Trực tiếp"]];
     _videoMode.selectedSegmentIndex=0;
     [_videoMode addTarget:self action:@selector(videoModeChanged:) forControlEvents:UIControlEventValueChanged];
+    _h264Switch = [UISwitch new];
+    _h264Row = [[UIStackView alloc] initWithArrangedSubviews:@[label(@"H.264 (thử nghiệm RFB)", 15, YES), _h264Switch]];
+    _h264Row.alignment = UIStackViewAlignmentCenter;
+    _h264Row.distribution = UIStackViewDistributionEqualSpacing;
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.6 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_h264Row,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.7 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -281,7 +405,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     ((AVSampleBufferDisplayLayer *)_encodedPreview.layer).videoGravity=AVLayerVideoGravityResizeAspect;
     [_encodedPreview.heightAnchor constraintEqualToConstant:240].active=YES;
     _encodedPreview.hidden=YES;
-    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.6\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.7\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
 }
 - (void)openLiveCast {
     if(_session||_probeRunning){_probeState.text=@"Ngắt RFB và kết thúc kiểm thử offline trước.";return;}
@@ -302,6 +426,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
 - (void)videoModeChanged:(UISegmentedControl *)sender {
     if(_session||_probeRunning){sender.selectedSegmentIndex=sender.selectedSegmentIndex?0:1;return;}
     BOOL sample=sender.selectedSegmentIndex!=0;
+    _h264Row.hidden = sample;
     BOOL secure=sender.selectedSegmentIndex>=2;
     BOOL live=sender.selectedSegmentIndex==4;
     if([_portField.text isEqualToString:@"5901"]||[_portField.text isEqualToString:@"5902"])
@@ -434,10 +559,22 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     NSString*host=[_hostField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];int port=_portField.text.intValue;NSString*pw=_passwordField.text?:@"";
     if(!host.length||port<1||port>65535||!pw.length||[pw lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>8){[self addLog:@"IP/cổng/mật khẩu không hợp lệ"];_connectionState.text=@"Kiểm tra IP, cổng và mật khẩu (1–8 byte)";return;}
     [[NSUserDefaults standardUserDefaults]setObject:host forKey:@"host"];[[NSUserDefaults standardUserDefaults]setObject:@(port).stringValue forKey:@"port"];
-    VNCSession*s=[VNCSession new];s.host=host;s.port=port;s.password=pw;_session=s;_connectionState.text=@"Đang kết nối…";[_connectButton setTitle:@"Ngắt kết nối" forState:UIControlStateNormal];[self addLog:[NSString stringWithFormat:@"Kết nối %@:%d",host,port]];
+    VNCSession*s=[VNCSession new];s.host=host;s.port=port;s.password=pw;s.useH264=_h264Switch.isOn;_session=s;
+    _videoMode.enabled=NO;_h264Switch.enabled=NO;_connectionState.text=@"Đang kết nối…";[_connectButton setTitle:@"Ngắt kết nối" forState:UIControlStateNormal];[self addLog:[NSString stringWithFormat:@"Kết nối %@:%d",host,port]];
     __weak typeof(self)weak=self;__weak VNCSession*weakSession=s;
     s.log=^(NSString*m){[weak addLog:m];};
-    s.status=^(NSString*m,BOOL ok){dispatch_async(dispatch_get_main_queue(),^{MainController*me=weak; if(!me||me.session!=weakSession)return;me.connected=ok;me.connectionState.text=m;me.viewerState.text=m;[me addLog:m];if(ok){me.selectedIndex=1;}else{me.session=nil;me.canvas.image=nil;me.canvas.pixelW=me.canvas.pixelH=0;UIButtonConfiguration*c=me.connectButton.configuration;c.title=@"Kết nối";me.connectButton.configuration=c;}});};
+    s.status=^(NSString*m,BOOL ok){dispatch_async(dispatch_get_main_queue(),^{MainController*me=weak; if(!me||me.session!=weakSession)return;me.connected=ok;me.connectionState.text=m;me.viewerState.text=m;[me addLog:m];if(ok){me.selectedIndex=1;}else{me.session=nil;me.videoMode.enabled=YES;me.h264Switch.enabled=YES;me.canvas.image=nil;me.canvas.pixelW=me.canvas.pixelH=0;UIButtonConfiguration*c=me.connectButton.configuration;c.title=@"Kết nối";me.connectButton.configuration=c;}});};
+    s.video = ^(CVPixelBufferRef pixel, int w, int h, BOOL reset) {
+        MainController *me = weak;
+        if (!me || me.session != weakSession) return;
+        if (me.canvas.pixelW != w || me.canvas.pixelH != h) {
+            [me.canvas releaseTouch];
+            me.canvas.pixelW = w;
+            me.canvas.pixelH = h;
+        }
+        [me.canvas showVideoPixel:pixel reset:reset];
+        me.viewerState.text = [NSString stringWithFormat:@"H.264 · %d × %d", w, h];
+    };
     s.frame=^(UIImage*im,int w,int h){MainController*me=weak;if(!me||me.session!=weakSession)return;if(me.canvas.pixelW!=w||me.canvas.pixelH!=h){[me.canvas releaseTouch];me.canvas.pixelW=w;me.canvas.pixelH=h;}me.canvas.image=im;me.viewerState.text=[NSString stringWithFormat:@"Đã kết nối · %d × %d",w,h];};
     UIButtonConfiguration*c=_connectButton.configuration;c.title=@"Ngắt kết nối";_connectButton.configuration=c;[s start];
 }

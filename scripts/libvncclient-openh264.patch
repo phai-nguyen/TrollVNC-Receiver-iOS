@@ -1,0 +1,13 @@
+--- a/src/libvncclient/rfbclient.c
++++ b/src/libvncclient/rfbclient.c
+@@ -1293,7 +1293,9 @@
+ 	encStrLen = strlen(encStr);
+       }
+ 
+-      if (strncasecmp(encStr,"raw",encStrLen) == 0) {
++      if (encStrLen == 8 && strncasecmp(encStr,"openh264",8) == 0) {
++        encs[se->nEncodings++] = rfbClientSwap32IfLE(50);
++      } else if (strncasecmp(encStr,"raw",encStrLen) == 0) {
+ 	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingRaw);
+       } else if (strncasecmp(encStr,"copyrect",encStrLen) == 0) {
+ 	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingCopyRect);
