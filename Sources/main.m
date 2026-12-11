@@ -404,7 +404,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
 #import "TransportProbeController.h"
 #import "LiveCastController.h"
 
-@interface MainController : UITabBarController <UITextFieldDelegate>
+@interface MainController : UITabBarController <UITextFieldDelegate, UITabBarControllerDelegate>
 @property(nonatomic,strong) UITextField *hostField,*portField,*passwordField;
 @property(nonatomic,strong) UILabel *connectionState,*viewerState;
 @property(nonatomic,strong) RemoteCanvas *canvas;
@@ -431,8 +431,9 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     [super viewDidLoad];self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;self.view.tintColor=accent();self.tabBar.tintColor=accent();_entries=[NSMutableArray array];
     [self makeConnection];[self makeViewer];[self makeLogs];[self makeSettings];
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
+    self.delegate = self;
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.8 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.9 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -447,6 +448,11 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     _hostField=field(@"Địa chỉ IP máy chủ",[[NSUserDefaults standardUserDefaults]stringForKey:@"host"]?:@"192.168.43.182",NO);
     _portField=field(@"5901",[[NSUserDefaults standardUserDefaults]stringForKey:@"port"]?:@"5901",NO);_portField.keyboardType=UIKeyboardTypeNumberPad;
     _passwordField=field(@"Mật khẩu VNC (tối đa 8 ký tự)",@"",YES);
+    for (UITextField *input in @[_hostField, _portField, _passwordField]) {
+        input.delegate = self;
+        input.returnKeyType = UIReturnKeyDone;
+    }
+    _portField.inputAccessoryView = [self numberPadToolbar];
     _connectionState=label(@"Chưa kết nối",15,YES);_connectionState.textColor=accent();
     _connectButton=button(@"Kết nối",self,@selector(connect));
     _videoMode=[[UISegmentedControl alloc]initWithItems:@[@"RFB",@"Mẫu TCP",@"Mẫu TLS",@"Mã hóa",@"Trực tiếp"]];
@@ -463,7 +469,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     _h264Row.alignment = UIStackViewAlignmentCenter;
     _h264Row.distribution = UIStackViewDistributionEqualSpacing;
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.8 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.9 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -494,7 +500,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     ((AVSampleBufferDisplayLayer *)_encodedPreview.layer).videoGravity=AVLayerVideoGravityResizeAspect;
     [_encodedPreview.heightAnchor constraintEqualToConstant:240].active=YES;
     _encodedPreview.hidden=YES;
-    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.8\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.9\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
 }
 - (void)openLiveCast {
     if(_session||_probeRunning){_probeState.text=@"Ngắt RFB và kết thúc kiểm thử offline trước.";return;}
@@ -512,7 +518,36 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     vc.modalPresentationStyle=UIModalPresentationFullScreen;
     [self presentViewController:vc animated:YES completion:nil];
 }
+- (void)dismissConnectionKeyboard {
+    [_connection.viewIfLoaded endEditing:YES];
+}
+
+- (UIToolbar *)numberPadToolbar {
+    UIToolbar *toolbar = [UIToolbar new];
+    UIBarButtonItem *spacer = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc]
+        initWithTitle:@"Xong" style:UIBarButtonItemStyleDone
+        target:self action:@selector(dismissConnectionKeyboard)];
+    toolbar.items = @[spacer, done];
+    [toolbar sizeToFit];
+    return toolbar;
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return NO;
+}
+
+- (BOOL)tabBarController:(UITabBarController *)tabBarController
+    shouldSelectViewController:(UIViewController *)viewController {
+    if (self.selectedViewController == _connection && viewController != _connection)
+        [self dismissConnectionKeyboard];
+    return YES;
+}
+
 - (void)videoModeChanged:(UISegmentedControl *)sender {
+    [self dismissConnectionKeyboard];
     if(_session||_probeRunning){sender.selectedSegmentIndex=sender.selectedSegmentIndex?0:1;return;}
     BOOL sample=sender.selectedSegmentIndex!=0;
     _h264Row.hidden = sample;
@@ -522,7 +557,9 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
         _portField.text=sample?@"5902":@"5901";
     _passwordField.text=@"";
     _passwordField.placeholder=live?@"Mật khẩu anh đặt trên A11":secure?@"Mật khẩu TLS 64 ký tự trên A11":sample?@"Mã thử 8 số đang hiện trên A11":@"Mật khẩu VNC (tối đa 8 ký tự)";
-    _passwordField.keyboardType=sample&&!secure?UIKeyboardTypeNumberPad:UIKeyboardTypeDefault;
+    BOOL usesNumberPad = sample && !secure;
+    _passwordField.keyboardType = usesNumberPad ? UIKeyboardTypeNumberPad : UIKeyboardTypeDefault;
+    _passwordField.inputAccessoryView = usesNumberPad ? [self numberPadToolbar] : nil;
     _connectionState.text=live?@"Bật Chia sẻ trực tiếp trên A11 rồi nhập IP, cổng và mật khẩu.":sender.selectedSegmentIndex==3?@"A11 → Phát mẫu → Mã hóa TLS. Dán mật khẩu TLS 64 ký tự rồi Kết nối.":secure?@"A11 → Phát mẫu → Mẫu TLS. Dán mật khẩu TLS 64 ký tự, nhập IP/cổng rồi Kết nối.":sample?@"A11 → Codec → Phát mẫu. Nhập mã 8 số đang hiển thị rồi nhấn Kết nối.":@"Chưa kết nối";
 }
 - (void)runNetworkSample {

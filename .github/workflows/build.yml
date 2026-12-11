@@ -61,14 +61,18 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/TrollVNCReceiver.app Payload/
           app=Payload/TrollVNCReceiver.app
           plutil -lint "$app/Info.plist"
+          test -s "$app/Assets.car"
+          icon_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist")"
+          test "$icon_name" = AppIcon
+          echo "Compiled app icon: $icon_name"
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.8.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.8.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.9.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.9.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.8
+          name: TrollVNC-Receiver-v0.3.9
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
