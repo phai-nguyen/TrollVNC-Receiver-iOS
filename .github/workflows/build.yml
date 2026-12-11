@@ -43,6 +43,10 @@ jobs:
         run: python3 scripts/check-tls.py Sources
       - name: Test sample RFB transport on loopback
         run: python3 scripts/check-sample-rfb.py Sources
+      - name: Test fragmented RFB H.264 reads
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -pthread Sources/TV108RFBRead.c tests/test-rfb-h264-read.c -o "$RUNNER_TEMP/test-rfb-h264-read"
+          "$RUNNER_TEMP/test-rfb-h264-read"
       - name: Prepare build
         run: |
           mkdir -p diagnostics
@@ -67,12 +71,12 @@ jobs:
           echo "Compiled app icon: $icon_name"
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.9.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.9.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.10.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.10.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.9
+          name: TrollVNC-Receiver-v0.3.10
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

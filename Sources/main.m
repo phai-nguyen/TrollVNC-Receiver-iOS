@@ -12,6 +12,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import "TV106Decoder.h"
 #import "TV101OpenH264.h"
+#import "TV108RFBRead.h"
 
 @class VNCSession;
 static char sessionTag;
@@ -26,8 +27,12 @@ static char sessionTag;
     unsigned _submitted, _presentationDrops, _sampleDecoded, _sampleSubmitted, _sampleDrops;
     CFTimeInterval _sampleStarted, _previousDecode;
     double _longestDecodeGap;
+    int64_t _longestReadMs;
     BOOL _didConnect;
     NSString *_failurePhase;
+    NSString *_h264FailureReason;
+    int _h264FailureError;
+    uint64_t _h264FramesReceived;
 }
 @property(nonatomic,copy) NSString *host,*password;
 @property(nonatomic) int port;
@@ -56,12 +61,29 @@ static rfbBool allocFB(rfbClient *cl) {
     s.log([NSString stringWithFormat:@"Framebuffer: %d × %d",cl->width,cl->height]);
     return TRUE;
 }
-static rfbBool h264ReadFailure(VNCSession *session, NSString *phase, int error) {
+static rfbBool h264ReadFailure(VNCSession *session, NSString *phase, NSString *reason,
+                             size_t expected, TV108ReadResult read) {
     if (session) {
         session->_failurePhase = phase;
-        session.log([NSString stringWithFormat:@"V10.7 RFB50 phase=%@ errno=%d", phase, error]);
+        session->_h264FailureReason = reason;
+        session->_h264FailureError = read.error;
+        session.log([NSString stringWithFormat:@"V10.8 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
+            phase, reason, (unsigned long long)(session->_h264FramesReceived + 1), expected, read.bytes,
+            (long long)read.firstMs, (long long)read.lastMs, (long long)read.elapsedMs, read.error]);
     }
     return FALSE;
+}
+
+static NSString *h264ReadReason(TV108ReadStatus status) {
+    switch (status) {
+        case TV108ReadComplete: return @"complete";
+        case TV108ReadInactivity: return @"timeout-idle";
+        case TV108ReadDeadline: return @"timeout-total";
+        case TV108ReadEOF: return @"peer-eof";
+        case TV108ReadSocketError: return @"socket-error";
+        case TV108ReadCancelled: return @"user-stop";
+    }
+    return @"unknown";
 }
 
 static void reportVideoRate(VNCSession *session) {
@@ -71,7 +93,7 @@ static void reportVideoRate(VNCSession *session) {
     session->_previousDecode = now;
     if (!session->_sampleStarted) {
         session->_sampleStarted = now;
-        session.log([NSString stringWithFormat:@"V10.7 RFB50 encoding=50 hardwareActive=%ld",
+        session.log([NSString stringWithFormat:@"V10.8 RFB50 encoding=50 hardwareActive=%ld",
             (long)session.decoder.hardwareActive]);
     } else if (now - session->_sampleStarted >= 2.0) {
         unsigned submitted, dropped;
@@ -80,15 +102,17 @@ static void reportVideoRate(VNCSession *session) {
             dropped = session->_presentationDrops;
         }
         double elapsed = now - session->_sampleStarted;
-        session.log([NSString stringWithFormat:@"V10.7 RFB50 decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f",
+        session.log([NSString stringWithFormat:@"V10.8 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld",
+            (unsigned long long)session->_h264FramesReceived,
             (session->_videoFrames - session->_sampleDecoded) / elapsed,
             (submitted - session->_sampleSubmitted) / elapsed, dropped - session->_sampleDrops,
-            session->_longestDecodeGap * 1000.0]);
+            session->_longestDecodeGap * 1000.0, (long long)session->_longestReadMs]);
         session->_sampleStarted = now;
         session->_sampleDecoded = session->_videoFrames;
         session->_sampleSubmitted = submitted;
         session->_sampleDrops = dropped;
         session->_longestDecodeGap = 0;
+        session->_longestReadMs = 0;
     }
 }
 
@@ -98,27 +122,49 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
         rect->r.w != cl->width || rect->r.h != cl->height ||
         (size_t)cl->width * cl->height > 3000000) {
         if (rect->encoding != 50) return FALSE;
-        return h264ReadFailure(session, @"rectangle-invalid", 0);
+        return h264ReadFailure(session, @"rectangle-invalid", @"invalid-dimensions", 0,
+                               (TV108ReadResult){.firstMs = -1, .lastMs = -1});
     }
+    // This extension is used by the password-authenticated TCP connection only.
+    if (cl->tlsSession || cl->serverPort == -1)
+        return h264ReadFailure(session, @"rectangle-header-read", @"unsupported-transport", 0,
+                               (TV108ReadResult){.firstMs = -1, .lastMs = -1});
+
     uint8_t header[8];
-    errno = 0;
-    if (!ReadFromRFBServer(cl, (char *)header, sizeof(header)))
-        return h264ReadFailure(session, @"rectangle-header-read", errno);
+    const int idleTimeoutMs = 8000, frameDeadlineMs = 15000;
+    TV108ReadResult headerRead = tv108ReadExact(cl->sock, &cl->bufoutptr, &cl->buffered,
+        header, sizeof(header), idleTimeoutMs, frameDeadlineMs, &session->_cancel);
+    if (headerRead.status != TV108ReadComplete)
+        return h264ReadFailure(session, @"rectangle-header-read", h264ReadReason(headerRead.status),
+                               sizeof(header), headerRead);
     uint32_t size = tv101BE32(header), flags = tv101BE32(header + 4);
-    if (size > TV101_MAX_AU) return h264ReadFailure(session, @"payload-length-invalid", 0);
+    if (size > TV101_MAX_AU)
+        return h264ReadFailure(session, @"payload-length-invalid", @"size-limit", size,
+                               (TV108ReadResult){.firstMs = -1, .lastMs = -1});
     session->_videoRect = YES;
     if (!size) {
         if (flags & 3) [session.decoder reset];
         return TRUE;
     }
     NSMutableData *payload = [NSMutableData dataWithLength:size];
-    errno = 0;
-    if (!ReadFromRFBServer(cl, payload.mutableBytes, size))
-        return h264ReadFailure(session, @"payload-read", errno);
+    if (!payload)
+        return h264ReadFailure(session, @"payload-read", @"allocation-failed", size,
+                               (TV108ReadResult){.error = ENOMEM, .firstMs = -1, .lastMs = -1});
+    TV108ReadResult read = tv108ReadExact(cl->sock, &cl->bufoutptr, &cl->buffered,
+        payload.mutableBytes, size, idleTimeoutMs, frameDeadlineMs, &session->_cancel);
+    if (read.status != TV108ReadComplete)
+        return h264ReadFailure(session, @"payload-read", h264ReadReason(read.status), size, read);
+    uint64_t frame = ++session->_h264FramesReceived;
+    session->_longestReadMs = MAX(session->_longestReadMs, headerRead.elapsedMs + read.elapsedMs);
+    if (frame == 1 || frame % 120 == 0) {
+        session.log([NSString stringWithFormat:@"V10.8 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
+            (unsigned long long)frame, read.bytes, (flags & 3) != 0, (long long)headerRead.elapsedMs,
+            (long long)read.firstMs, (long long)read.lastMs]);
+    }
     CVPixelBufferRef pixel = [session.decoder copyFrame:payload flags:flags width:cl->width height:cl->height];
     if (!pixel) {
         if (++session->_decodeDrops == 1 || session->_decodeDrops % 60 == 0)
-            session.log(@"V10.7 RFB50 đang chờ khung khóa sau lỗi giải mã");
+            session.log(@"V10.8 RFB50 đang chờ khung khóa sau lỗi giải mã");
         [session.decoder reset];
         return TRUE;
     }
@@ -168,7 +214,7 @@ static void finishFrame(rfbClient *cl) {
         s->_videoRect = s->_rawRect = NO;
         if (!pixels) return;
         if (s->_displayingH264) {
-            s.log(@"V10.7 RFB50 fallback=image-rfb");
+            s.log(@"V10.8 RFB50 fallback=image-rfb");
             s->_displayingH264 = NO;
             [s.decoder reset];
         }
@@ -256,7 +302,7 @@ static void finishFrame(rfbClient *cl) {
                     }
                     if(!ok)break;
                     errno = 0;
-                    int n=WaitForMessage(cl,12000);
+                    int n = self.useH264 && cl->buffered ? 1 : WaitForMessage(cl,12000);
                     if (n < 0) {
                         self->_failurePhase = @"socket-wait";
                         ok = NO;
@@ -269,7 +315,7 @@ static void finishFrame(rfbClient *cl) {
                     }
                 }
             }
-            int terminalError = errno;
+            int terminalError = self->_h264FailureReason ? self->_h264FailureError : errno;
             if(ok)SendPointerEvent(cl,0,0,0);
             unsigned submitted, dropped;
             @synchronized (self) {
@@ -277,9 +323,10 @@ static void finishFrame(rfbClient *cl) {
                 dropped = self->_presentationDrops;
                 [self.events removeAllObjects];
             }
-            self.log([NSString stringWithFormat:@"V10.7 RFB ended mode=%@ phase=%@ errno=%d decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u",
+            self.log([NSString stringWithFormat:@"V10.8 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u",
                 self.useH264 ? @"H264" : @"RFB", atomic_load(&self->_cancel) ? @"user-stop" : (self->_failurePhase ?: @"unknown"),
-                ok ? 0 : terminalError, self->_videoFrames, submitted, self->_decodeDrops, dropped,
+                self->_h264FailureReason ?: @"-", ok ? 0 : terminalError, (unsigned long long)self->_h264FramesReceived,
+                self->_videoFrames, submitted, self->_decodeDrops, dropped,
                 self->_pointerEvents, self->_keyEvents]);
             [self.decoder reset];
             rfbClientCleanup(cl);free(self->_pixels);self->_pixels=NULL;
@@ -433,7 +480,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     self.delegate = self;
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.9 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.10 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -469,7 +516,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     _h264Row.alignment = UIStackViewAlignmentCenter;
     _h264Row.distribution = UIStackViewDistributionEqualSpacing;
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu trong bản thử nghiệm này.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.9 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),_videoMode,_h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.10 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -500,7 +547,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     ((AVSampleBufferDisplayLayer *)_encodedPreview.layer).videoGravity=AVLayerVideoGravityResizeAspect;
     [_encodedPreview.heightAnchor constraintEqualToConstant:240].active=YES;
     _encodedPreview.hidden=YES;
-    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.9\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
+    [self scroll:stack(@[label(@"Cài đặt",28,YES),row,label(@"Kiểm thử video",20,YES),label(@"RFB là chế độ kết nối mặc định. H.264 và BGRA dưới đây là kiểm thử nội bộ, không truyền mạng. Ngắt RFB trước khi thử.",14,NO),_probeButton,_rawProbeButton,button(@"Dừng kiểm thử",self,@selector(stopProbe)),_probeState,_encodedPreview,_probePreview,label(@"V9-P Transport Probe",20,YES),button(@"Nhận video mẫu V9-P",self,@selector(openTransportProbe)),label(@"V9-L.2 Live Cast",20,YES),button(@"Nhận chia sẻ ứng dụng V9-L.2",self,@selector(openLiveCast)),label(@"Hiển thị: vừa màn hình, tự đổi kích thước theo framebuffer. Một ngón tay điều khiển trực tiếp. Không dùng quyền hệ thống đặc biệt ở Receiver.",15,NO),label(@"TrollVNC Receiver v0.3.10\nRFB native · LibVNCClient\nH.264 offline, V9-P mẫu và V9-L.2 chia sẻ ứng dụng có đồng ý. Chưa phản chiếu toàn hệ thống.",14,NO)],20) in:_settingsVC];
 }
 - (void)openLiveCast {
     if(_session||_probeRunning){_probeState.text=@"Ngắt RFB và kết thúc kiểm thử offline trước.";return;}
