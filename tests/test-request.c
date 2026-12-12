@@ -38,15 +38,25 @@ int main(void) {
     assert(tv118Measure(&t, 0, UINT32_MAX, 1000, 1100, 1200, 500) && t.outsideMs == 0);
     assert(tv118Refill(&s, 0, false) == 2 && tv118Refill(&s, 1, false) == 1);
     assert(tv118Refill(&s, 2, false) == 0);
+    assert(tv119MayPrime(&s, 0, 0, 49152));
+    assert(!tv119MayPrime(&s, 1, 0, 400));
+    assert(!tv119MayPrime(&s, 2, 0, 400));
+    assert(!tv119MayPrime(&s, 0, 1, 1000));
+    assert(!tv119MayPrime(&s, 0, 2, 1000));
+    assert(!tv119MayPrime(&s, 0, 0, 0));
+    assert(!tv119MayPrime(&s, 0, 0, 49153));
     tv117ReadDone(&s, 34);
     for (int i = 0; i < 4; ++i) {
+        assert(tv119MayPrime(&s, 0, 0, 512)); // one request can overlap a slow read
+        assert(!tv119MayPrime(&s, 1, 0, 512));
         assert(tv118Refill(&s, 1, false) == 0 && tv118Refill(&s, 0, false) == 1);
         tv117ReadDone(&s, 12);
     }
     assert(tv118Refill(&s, 1, false) == 1);
     s.ready = false;
     assert(tv118Refill(&s, 1, false) == 0);
+    assert(!tv119MayPrime(&s, 0, 0, 512));
     assert(tv118Refill(&s, 1, true) == 1);
     assert(tv118Refill(&s, 0, true) == 1);
-    puts("H.264 early request, TVW2 timing, bounded refill, decoder recovery PASS");
+    puts("H.264 early request, TVW2 header prime, timing, bounded refill, decoder recovery PASS");
 }

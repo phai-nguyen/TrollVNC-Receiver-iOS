@@ -11,7 +11,8 @@
 
 // Exercise the exact patched LibVNCClient message loop on an in-memory peer.
 // Only the iOS decoder is replaced by a one-byte fixture.
-static int peer, advances;
+static int peer, advances, primes;
+static bool primed, slowBody, decodeError;
 static bool enabled = true;
 static bool refresh, accepted;
 static TV117Request policy = {.ready = true};
@@ -36,13 +37,29 @@ static rfbBool rectangle(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect) {
         assert(recv(peer, &type, 1, MSG_DONTWAIT | MSG_PEEK) == 1);
         assert(type == rfbFramebufferUpdateRequest);
     }
-    assert(ReadFromRFBServer(cl, &body, 1) && body == 'x');
     if (cl->tv118Tagged) {
         TV118Timing t;
         accepted = tv118Accept(cl, &t);
         assert(!cl->tv117SingleRect && !cl->tv117NextSent);
         if (accepted) assert(cl->tv118ServiceUs == 0x010203u);
-        noRequest();
+        const bool expected = accepted && policy.ready && cl->tv118Sent == cl->tv118Ack;
+        TV119Prime result = tv119Prime(cl, &policy, header[7], 1);
+        assert(result == (expected ? TV119Primed : TV119Skipped));
+        primed = result == TV119Primed;
+        if (primed) {
+            unsigned char type;
+            ++primes;
+            assert(recv(peer, &type, 1, MSG_DONTWAIT | MSG_PEEK) == 1);
+            assert(type == rfbFramebufferUpdateRequest);
+            assert(cl->tv118Sent - cl->tv118Ack == 1);
+            assert(tv119Prime(cl, &policy, 0, 1) == TV119Skipped);
+        } else noRequest();
+    }
+    assert(ReadFromRFBServer(cl, &body, 1) && body == 'x');
+    if (slowBody) tv117ReadDone(&policy, 134);
+    if (decodeError) {
+        policy.ready = false;
+        refresh = true;
     }
     return TRUE;
 }
@@ -67,7 +84,7 @@ static void update(rfbClient *cl, int count, bool reset, bool raw, int expectedE
 
 static void finished(rfbClient *cl) {
     if (!cl->tv118OwnNext) return;
-    noRequest();
+    if (!primed) noRequest();
     assert(tv118Complete(cl, &policy, refresh));
     assert(cl->tv118Sent - cl->tv118Ack <= 2);
 }
@@ -84,11 +101,11 @@ static void tagged(rfbClient *cl, uint32_t ack, unsigned count, bool match) {
                        0,0,0,0,0,1,0,1,0,0,0,50, 0,0,0,1,0,0,0,0,'x'};
     uint32_t id = htonl(ack);
     memcpy(input + 4, &id, 4);
-    accepted = false;
+    accepted = primed = false;
     assert(write(peer, input, sizeof(input)) == (ssize_t)sizeof(input));
     assert(HandleRFBServerMessage(cl));
     assert(accepted == match);
-    for (unsigned i = 0; i < count; ++i) readRequest(refresh);
+    for (unsigned i = 0; i < count; ++i) readRequest(refresh && !(primed && i == 0));
     noRequest();
 }
 
@@ -118,12 +135,26 @@ static void testWindow(rfbClient *cl) {
     }
     tv117ReadDone(&policy, 4);
     tagged(cl, id++, 2, true);
+    // First prime + three single-target updates + the return to two.
+    assert(primes == 5);
     policy.ready = false;
     refresh = true;
     tagged(cl, id++, 1, true); // recovery replaces the usual incremental
     refresh = false;
     policy.ready = true;
     tagged(cl, cl->tv118Sent, 2, true); // refresh superseded the outstanding frame
+    assert(primes == 6);
+    slowBody = true;
+    tagged(cl, cl->tv118Sent - 1, 0, true); // two to one immediately
+    tagged(cl, cl->tv118Sent, 1, true); // early, no duplicate after slow read
+    assert(primes == 7 && policy.cooldown == 4);
+    slowBody = false;
+    decodeError = true;
+    tagged(cl, cl->tv118Sent, 2, true); // one prime, one full recovery request
+    assert(primes == 8 && !policy.ready);
+    refresh = decodeError = false;
+    policy.ready = true;
+    policy.cooldown = 0;
     tagged(cl, cl->tv118Sent - 3, 1, false); // unmatched, use standard fallback
     update(cl, 1, false, true, 0);
     // No extension offered: never accept an unsolicited private rectangle.
@@ -132,7 +163,7 @@ static void testWindow(rfbClient *cl) {
     assert(write(peer, bad, sizeof(bad)) == (ssize_t)sizeof(bad));
     assert(!HandleRFBServerMessage(cl));
     noRequest();
-    puts("TVW2 wire PASS: opt-in, legacy, 120 updates, slow reads, refresh, Raw, opt-out");
+    puts("TVW2 wire PASS: opt-in, legacy, 120 updates, header prime, slow reads, refresh, Raw, opt-out");
 }
 
 int main(void) {

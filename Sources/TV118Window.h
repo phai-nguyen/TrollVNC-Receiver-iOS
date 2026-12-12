@@ -23,6 +23,14 @@ static inline bool tv118Measure(TV118Timing *t, uint32_t sent, uint32_t ack,
     return true;
 }
 
+// Once a validated TVW2 header consumes the last request, start the
+// next incremental before the body read. Even during cooldown this leaves
+// exactly one request. Reserve the second slot until decode for recovery.
+static inline bool tv119MayPrime(const TV117Request *s, unsigned remaining,
+                                 uint32_t flags, uint32_t bytes) {
+    return s->ready && remaining == 0 && !flags && bytes > 0 && bytes <= 48u * 1024u;
+}
+
 static inline unsigned tv118Refill(const TV117Request *s, unsigned outstanding, bool refresh) {
     if (outstanding > 1) return 0;
     // Recovery replaces a refill. There can be one older request on the wire.

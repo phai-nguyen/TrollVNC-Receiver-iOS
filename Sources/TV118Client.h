@@ -3,7 +3,7 @@
 #include <rfb/rfbclient.h>
 #include "TV118Window.h"
 
-// Call after a complete, nonempty full-screen H.264 body. The library validates
+// Call after validating a nonempty full-screen H.264 header. The library checks
 // that the only other rectangle is the negotiated TVW2 acknowledgement.
 static inline bool tv118Accept(rfbClient *cl, TV118Timing *t) {
     if (!cl->tv118Offered || !cl->tv118Tagged || cl->tv117NextSent || cl->requestedResize ||
@@ -15,6 +15,19 @@ static inline bool tv118Accept(rfbClient *cl, TV118Timing *t) {
     cl->tv118StartUs[slot] = 0; // do not credit a repeated acknowledgement
     cl->tv118OwnNext = TRUE;
     return true;
+}
+
+// The reader is the only writer of update requests. A failed body read ends
+// the session. A successful read always calls tv118Complete after decoding.
+typedef enum { TV119Failed = -1, TV119Skipped = 0, TV119Primed = 1 } TV119Prime;
+static inline TV119Prime tv119Prime(rfbClient *cl, const TV117Request *policy,
+                                    uint32_t flags, uint32_t size) {
+    if (!cl->tv118OwnNext || cl->requestedResize ||
+        !tv119MayPrime(policy, cl->tv118Sent - cl->tv118Ack, flags, size)) return TV119Skipped;
+    const uint32_t before = cl->tv118Sent;
+    if (!SendIncrementalFramebufferUpdateRequest(cl) ||
+        cl->tv118Sent != (uint32_t)(before + 1u)) return TV119Failed;
+    return TV119Primed;
 }
 
 static inline bool tv118Complete(rfbClient *cl, const TV117Request *policy, bool refresh) {
