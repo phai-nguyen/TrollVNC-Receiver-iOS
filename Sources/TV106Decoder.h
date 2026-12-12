@@ -2,6 +2,11 @@
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 
+typedef struct {
+    double prepareMs;
+    double decodeMs;
+} TV106DecodeTiming;
+
 @interface TV106Decoder : NSObject
 @property(nonatomic, readonly) NSInteger hardwareActive;
 - (void)reset;
@@ -9,5 +14,6 @@
 - (CVPixelBufferRef)copyFrame:(NSData *)annexB
                        flags:(uint32_t)flags
                        width:(int)width
-                      height:(int)height CF_RETURNS_RETAINED;
+                      height:(int)height
+                      timing:(TV106DecodeTiming *)timing CF_RETURNS_RETAINED;
 @end

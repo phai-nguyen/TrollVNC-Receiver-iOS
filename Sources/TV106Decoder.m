@@ -4,6 +4,12 @@
 #import <VideoToolbox/VideoToolbox.h>
 #import <CoreMedia/CMSync.h>
 #include <arpa/inet.h>
+#include <string.h>
+
+typedef struct {
+    const uint8_t *bytes;
+    size_t length;
+} TV106NAL;
 
 typedef struct {
     CVPixelBufferRef pixel;
@@ -56,18 +62,22 @@ static void tv106Decoded(void *context, void *frame, OSStatus status, VTDecodeIn
 }
 
 - (CVPixelBufferRef)copyFrame:(NSData *)annexB flags:(uint32_t)flags
-                       width:(int)width height:(int)height {
+                       width:(int)width height:(int)height timing:(TV106DecodeTiming *)timing {
+    CMClockRef clock = CMClockGetHostTimeClock();
+    CMTime begin = CMClockGetTime(clock);
     if (flags & 3) [self reset];
     if (!annexB.length || annexB.length > TV101_MAX_AU) return NULL;
     const uint8_t *sets[2] = {NULL, NULL};
     size_t sizes[2] = {0, 0};
-    NSMutableData *avcc = [NSMutableData dataWithCapacity:annexB.length];
-    size_t offset = 0, length;
+    enum { MaxNALUnits = 256 };
+    TV106NAL slices[MaxNALUnits];
+    size_t offset = 0, length, avccLength = 0;
+    unsigned sliceCount = 0;
     const uint8_t *nal;
     BOOL haveSlice = NO, idr = NO;
     unsigned units = 0;
     while (offset < annexB.length) {
-        if (++units > 256 || tv101ReadNAL(annexB.bytes, annexB.length, &offset, &nal, &length) != 1)
+        if (++units > MaxNALUnits || tv101ReadNAL(annexB.bytes, annexB.length, &offset, &nal, &length) != 1)
             return NULL;
         unsigned type = nal[0] & 31;
         if (type == 7 || type == 8) {
@@ -75,10 +85,9 @@ static void tv106Decoded(void *context, void *frame, OSStatus status, VTDecodeIn
             sets[type - 7] = nal;
             sizes[type - 7] = length;
         } else if (type == 1 || type == 5 || type == 6 || type == 9) {
-            if (avcc.length + sizeof(uint32_t) + length > TV101_MAX_AU) return NULL;
-            uint32_t n = htonl((uint32_t)length);
-            [avcc appendBytes:&n length:sizeof(n)];
-            [avcc appendBytes:nal length:length];
+            if (avccLength + sizeof(uint32_t) + length > TV101_MAX_AU) return NULL;
+            slices[sliceCount++] = (TV106NAL){nal, length};
+            avccLength += sizeof(uint32_t) + length;
             haveSlice |= type == 1 || type == 5;
             idr |= type == 5;
         } else if (type != 12) {
@@ -95,17 +104,33 @@ static void tv106Decoded(void *context, void *frame, OSStatus status, VTDecodeIn
     CMBlockBufferRef block = NULL;
     CMSampleBufferRef sample = NULL;
     TV106DecodeOutput output = {NULL, -1};
-    size_t n = avcc.length;
-    OSStatus code = CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, n, kCFAllocatorDefault,
-        NULL, 0, n, kCMBlockBufferAssureMemoryNowFlag, &block);
-    if (code == noErr) code = CMBlockBufferReplaceDataBytes(avcc.bytes, block, 0, n);
-    CMSampleTimingInfo timing = {kCMTimeInvalid, CMClockGetTime(CMClockGetHostTimeClock()), kCMTimeInvalid};
-    if (code == noErr) code = CMSampleBufferCreateReady(kCFAllocatorDefault, block, _format, 1, 1,
-        &timing, 1, &n, &sample);
+    OSStatus code = CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, avccLength,
+        kCFAllocatorDefault, NULL, 0, avccLength, kCMBlockBufferAssureMemoryNowFlag, &block);
+    char *target = NULL;
+    size_t span = 0;
+    if (code == noErr) code = CMBlockBufferGetDataPointer(block, 0, &span, NULL, &target);
+    if (code != noErr || !target || span < avccLength) {
+        if (block) CFRelease(block);
+        return NULL;
+    }
+    // VideoToolbox consumes AVCC, so assemble it directly in the sample's owned buffer.
+    for (unsigned i = 0; i < sliceCount; i++) {
+        uint32_t size = htonl((uint32_t)slices[i].length);
+        memcpy(target, &size, sizeof(size));
+        target += sizeof(size);
+        memcpy(target, slices[i].bytes, slices[i].length);
+        target += slices[i].length;
+    }
+    CMSampleTimingInfo sampleTiming = {kCMTimeInvalid, begin, kCMTimeInvalid};
+    code = CMSampleBufferCreateReady(kCFAllocatorDefault, block, _format, 1, 1,
+        &sampleTiming, 1, &avccLength, &sample);
+    const CMTime ready = CMClockGetTime(clock);
+    timing->prepareMs = CMTimeGetSeconds(CMTimeSubtract(ready, begin)) * 1000.0;
     if (code == noErr) {
         VTDecodeInfoFlags info = 0;
+        // With both async and temporal-processing flags clear, the callback completes inline.
         code = VTDecompressionSessionDecodeFrame(_session, sample, 0, &output, &info);
-        if (code == noErr) code = VTDecompressionSessionWaitForAsynchronousFrames(_session);
+        timing->decodeMs = CMTimeGetSeconds(CMTimeSubtract(CMClockGetTime(clock), ready)) * 1000.0;
     }
     if (sample) CFRelease(sample);
     if (block) CFRelease(block);
