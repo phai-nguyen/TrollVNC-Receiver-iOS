@@ -2,6 +2,7 @@
 #import "TV106Decoder.h"
 #import "TV101OpenH264.h"
 #import <VideoToolbox/VideoToolbox.h>
+#import <CoreMedia/CMSync.h>
 #include <arpa/inet.h>
 
 typedef struct {
