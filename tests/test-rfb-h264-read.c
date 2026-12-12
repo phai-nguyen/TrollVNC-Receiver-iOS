@@ -50,6 +50,7 @@ int main(void) {
     assert(read.status == TV108ReadComplete && buffered == 1 && memcmp(out, "ab", 2) == 0);
     read = tv108ReadExact(sockets[0], &start, &buffered, out, 4, 500, 1000, &cancelled);
     assert(read.status == TV108ReadComplete && buffered == 0 && memcmp(out, "cdef", 4) == 0);
+    assert(read.chunks == 2 && read.maxPauseMs >= 0);
     assert(recv(sockets[0], out, 1, 0) == 1 && out[0] == 'Q');
     assert(write(sockets[1], "gh", 2) == 2);
     assert(shutdown(sockets[1], SHUT_WR) == 0);
@@ -67,6 +68,7 @@ int main(void) {
     read = tv108ReadExact(sockets[0], &start, &buffered, out, 6, 320, 2000, &cancelled);
     assert(read.status == TV108ReadComplete && read.bytes == 6 && read.elapsedMs >= 320);
     assert(memcmp(out, "xxxxxx", 6) == 0);
+    assert(read.chunks >= 2 && read.maxPauseMs > 0 && read.maxPauseMs <= read.elapsedMs);
     assert(pthread_join(worker, NULL) == 0);
 
     assert(write(sockets[1], "z", 1) == 1);

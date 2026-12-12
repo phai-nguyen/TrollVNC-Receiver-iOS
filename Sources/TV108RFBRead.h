@@ -16,6 +16,8 @@ typedef struct {
     size_t bytes;
     int error;
     int64_t firstMs, lastMs, elapsedMs;
+    int64_t maxPauseMs; // Includes the wait for the first byte.
+    unsigned chunks;   // Buffered data and successful recv calls.
 } TV108ReadResult;
 
 // Read from an RFB TCP stream after draining LibVNCClient's existing read-ahead.

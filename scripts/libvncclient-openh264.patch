@@ -1,3 +1,16 @@
+--- a/include/rfb/rfbclient.h
++++ b/include/rfb/rfbclient.h
+@@ -489,6 +489,10 @@
+ 
+         /* flag to indicate wheter updateRect is managed by lib or user */
+         rfbBool isUpdateRectManagedByLib;
++
++        /* Per-update state shared with the TrollVNC H.264 rectangle reader. */
++        rfbBool tv117SingleRect;
++        rfbBool tv117NextSent;
+ } rfbClient;
+ 
+ /* cursor.c */
 --- a/src/libvncclient/rfbclient.c
 +++ b/src/libvncclient/rfbclient.c
 @@ -1293,7 +1293,9 @@
@@ -11,3 +24,22 @@
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingRaw);
        } else if (strncasecmp(encStr,"copyrect",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingCopyRect);
+@@ -2094,6 +2096,8 @@
+       return FALSE;
+ 
+     msg.fu.nRects = rfbClientSwap16IfLE(msg.fu.nRects);
++    client->tv117SingleRect = (msg.fu.nRects == 1);
++    client->tv117NextSent = FALSE;
+ 
+     for (i = 0; i < msg.fu.nRects; i++) {
+       if (!ReadFromRFBServer(client, (char *)&rect, sz_rfbFramebufferUpdateRectHeader))
+@@ -2561,7 +2565,8 @@
+       client->GotFrameBufferUpdate(client, rect.r.x, rect.r.y, rect.r.w, rect.r.h);
+     }
+ 
+-    if (!SendIncrementalFramebufferUpdateRequest(client))
++    /* Only the validated H.264 handler can set tv117NextSent, on write success. */
++    if (!client->tv117NextSent && !SendIncrementalFramebufferUpdateRequest(client))
+       return FALSE;
+ 
+     if (client->FinishedFrameBufferUpdate)

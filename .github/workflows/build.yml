@@ -8,7 +8,33 @@ permissions:
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
 jobs:
+  test-request:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: LibVNC/libvncserver
+          ref: 9b54b1ec32731bd23158ca014dc18014db4194c3
+          path: VNCSource
+          persist-credentials: false
+      - name: Check one request per RFB update over a socket pair
+        run: |
+          git -C VNCSource apply "$GITHUB_WORKSPACE/scripts/libvncclient-openh264.patch"
+          cmake -S VNCSource -B "$RUNNER_TEMP/host" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DBUILD_SHARED_LIBS=OFF \
+            -DWITH_TESTS=OFF -DWITH_EXAMPLES=OFF -DWITH_JPEG=OFF -DWITH_PNG=OFF \
+            -DWITH_ZLIB=OFF -DWITH_LZO=OFF -DWITH_OPENSSL=OFF -DWITH_GNUTLS=OFF \
+            -DWITH_WEBSOCKETS=OFF -DWITH_SASL=OFF -DWITH_GCRYPT=OFF -DWITH_FFMPEG=OFF \
+            -DWITH_LIBSSHTUNNEL=OFF -DWITH_SDL=OFF -DWITH_GTK=OFF -DWITH_SYSTEMD=OFF
+          cmake --build "$RUNNER_TEMP/host" --target vncclient --parallel 4
+          clang -Wall -Wextra -Werror -pthread -I VNCSource/include \
+            -I "$RUNNER_TEMP/host/include" tests/test-rfb-request-wire.c \
+            "$RUNNER_TEMP/host/libvncclient.a" -lm -o "$RUNNER_TEMP/test-wire"
+          timeout 15 "$RUNNER_TEMP/test-wire"
   build:
+    needs: test-request
     runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
@@ -47,6 +73,10 @@ jobs:
         run: |
           clang -std=c11 -Wall -Wextra -Werror -pthread Sources/TV108RFBRead.c tests/test-rfb-h264-read.c -o "$RUNNER_TEMP/test-rfb-h264-read"
           "$RUNNER_TEMP/test-rfb-h264-read"
+      - name: Test early requests and keyframe recovery
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror tests/test-request.c -o "$RUNNER_TEMP/test-request"
+          "$RUNNER_TEMP/test-request"
       - name: Test latest decoded frame selection
         run: |
           clang -std=c11 -Wall -Wextra -Werror tests/test-latest-frame.c -o "$RUNNER_TEMP/test-latest-frame"
@@ -69,20 +99,20 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/TrollVNCReceiver.app Payload/
           app=Payload/TrollVNCReceiver.app
           plutil -lint "$app/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "0.3.16"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "26"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "0.3.17"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "27"
           test -s "$app/Assets.car"
           icon_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist")"
           test "$icon_name" = AppIcon
           echo "Compiled app icon: $icon_name"
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.16.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.16.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.17.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.17.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.16
+          name: TrollVNC-Receiver-v0.3.17
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

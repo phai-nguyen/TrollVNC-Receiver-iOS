@@ -34,6 +34,7 @@ TV108ReadResult tv108ReadExact(int socket, char **bufferStart, unsigned int *buf
         *bufferStart += take;
         *buffered -= take;
         result.bytes = take;
+        result.chunks = 1;
         result.firstMs = result.lastMs = 0;
     }
 
@@ -51,6 +52,9 @@ TV108ReadResult tv108ReadExact(int socket, char **bufferStart, unsigned int *buf
         ssize_t count = recv(socket, bytes + result.bytes, length - result.bytes, MSG_DONTWAIT);
         if (count > 0) {
             now = monotonicMs();
+            const int64_t gap = now - start - (result.bytes ? result.lastMs : 0);
+            if (gap > result.maxPauseMs) result.maxPauseMs = gap;
+            ++result.chunks;
             if (!result.bytes) result.firstMs = now - start;
             result.bytes += (size_t)count;
             result.lastMs = now - start;
