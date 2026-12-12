@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "../Sources/TV117Request.h"
+#include "../Sources/TV118Window.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -29,5 +29,24 @@ int main(void) {
     assert(tv117RefreshDue(&s, 11));
     s.ready = true;
     assert(!tv117RefreshDue(&s, 15));
-    puts("H.264 early request and decoder recovery PASS");
+    TV118Timing t;
+    assert(tv118Measure(&t, 9, 8, 1000, 1150, 151000, 10000));
+    assert(t.toHeaderMs == 150 && t.serverMs == 10 && t.outsideMs == 140);
+    assert(!tv118Measure(&t, 9, 7, 1000, 1100, 1200, 100));
+    assert(!tv118Measure(&t, 9, 10, 1000, 1100, 1200, 100));
+    assert(!tv118Measure(&t, 9, 9, 0, 1100, 1200, 100));
+    assert(tv118Measure(&t, 0, UINT32_MAX, 1000, 1100, 1200, 500) && t.outsideMs == 0);
+    assert(tv118Refill(&s, 0, false) == 2 && tv118Refill(&s, 1, false) == 1);
+    assert(tv118Refill(&s, 2, false) == 0);
+    tv117ReadDone(&s, 34);
+    for (int i = 0; i < 4; ++i) {
+        assert(tv118Refill(&s, 1, false) == 0 && tv118Refill(&s, 0, false) == 1);
+        tv117ReadDone(&s, 12);
+    }
+    assert(tv118Refill(&s, 1, false) == 1);
+    s.ready = false;
+    assert(tv118Refill(&s, 1, false) == 0);
+    assert(tv118Refill(&s, 1, true) == 1);
+    assert(tv118Refill(&s, 0, true) == 1);
+    puts("H.264 early request, TVW2 timing, bounded refill, decoder recovery PASS");
 }

@@ -1,6 +1,6 @@
 --- a/include/rfb/rfbclient.h
 +++ b/include/rfb/rfbclient.h
-@@ -489,6 +489,10 @@
+@@ -489,6 +489,15 @@
  
          /* flag to indicate wheter updateRect is managed by lib or user */
          rfbBool isUpdateRectManagedByLib;
@@ -8,38 +8,113 @@
 +        /* Per-update state shared with the TrollVNC H.264 rectangle reader. */
 +        rfbBool tv117SingleRect;
 +        rfbBool tv117NextSent;
++
++        /* Private two-request window. Only the socket reader touches these. */
++        rfbBool tv118Offered, tv118Tagged, tv118OwnNext;
++        uint32_t tv118Sent, tv118Ack, tv118ServiceUs;
++        uint64_t tv118StartUs[2], tv118FinishUs[2], tv118HeaderUs;
  } rfbClient;
  
  /* cursor.c */
 --- a/src/libvncclient/rfbclient.c
 +++ b/src/libvncclient/rfbclient.c
-@@ -1293,7 +1293,9 @@
+@@ -1280,6 +1280,7 @@
+   se->type = rfbSetEncodings;
+   se->pad = 0;
+   se->nEncodings = 0;
++  client->tv118Offered = FALSE;
+ 
+   if (client->appData.encodingsString) {
+     const char *encStr = client->appData.encodingsString;
+@@ -1293,7 +1294,13 @@
  	encStrLen = strlen(encStr);
        }
  
 -      if (strncasecmp(encStr,"raw",encStrLen) == 0) {
 +      if (encStrLen == 8 && strncasecmp(encStr,"openh264",8) == 0) {
 +        encs[se->nEncodings++] = rfbClientSwap32IfLE(50);
++      } else if (encStrLen == 4 && strncasecmp(encStr,"tvw2",4) == 0 &&
++                 se->nEncodings == 1 && encs[0] == rfbClientSwap32IfLE(50)) {
++        encs[se->nEncodings++] = rfbClientSwap32IfLE(0xd4565732u);
++        client->tv118Offered = TRUE;
 +      } else if (strncasecmp(encStr,"raw",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingRaw);
        } else if (strncasecmp(encStr,"copyrect",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingCopyRect);
-@@ -2094,6 +2096,8 @@
+@@ -1485,6 +1492,13 @@
+ }
+ 
+ 
++static uint64_t tv118TimeUs(void)
++{
++  struct timespec ts;
++  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
++  return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000;
++}
++
+ /*
+  * SendFramebufferUpdateRequest.
+  */
+@@ -1508,8 +1522,15 @@
+   fur.w = rfbClientSwap16IfLE(w);
+   fur.h = rfbClientSwap16IfLE(h);
+ 
++  const uint64_t startUs = client->tv118Offered ? tv118TimeUs() : 0;
+   if (!WriteToRFBServer(client, (char *)&fur, sz_rfbFramebufferUpdateRequestMsg))
+     return FALSE;
++  ++client->tv118Sent;
++  if (client->tv118Offered) {
++    const unsigned slot = client->tv118Sent & 1u;
++    client->tv118StartUs[slot] = startUs;
++    client->tv118FinishUs[slot] = tv118TimeUs();
++  }
+ 
+   return TRUE;
+ }
+@@ -2094,12 +2115,16 @@
        return FALSE;
  
      msg.fu.nRects = rfbClientSwap16IfLE(msg.fu.nRects);
 +    client->tv117SingleRect = (msg.fu.nRects == 1);
 +    client->tv117NextSent = FALSE;
++    client->tv118Tagged = client->tv118OwnNext = FALSE;
  
      for (i = 0; i < msg.fu.nRects; i++) {
        if (!ReadFromRFBServer(client, (char *)&rect, sz_rfbFramebufferUpdateRectHeader))
-@@ -2561,7 +2565,8 @@
+ 	return FALSE;
+ 
+       rect.encoding = rfbClientSwap32IfLE(rect.encoding);
++      if (client->tv118Tagged && rect.encoding != 50) return FALSE;
+       if (rect.encoding == rfbEncodingLastRect)
+ 	break;
+ 
+@@ -2108,6 +2133,17 @@
+       rect.r.w = rfbClientSwap16IfLE(rect.r.w);
+       rect.r.h = rfbClientSwap16IfLE(rect.r.h);
+ 
++
++      /* TVW2 confirms this server supports the window. The 8 bytes
++       * preceding the pseudo-encoding are metadata, never pixel geometry. */
++      if (rect.encoding == 0xd4565732u) {
++        if (!client->tv118Offered || i != 0 || msg.fu.nRects != 2) return FALSE;
++        client->tv118Ack = ((uint32_t)rect.r.x << 16) | rect.r.y;
++        client->tv118ServiceUs = ((uint32_t)rect.r.w << 16) | rect.r.h;
++        client->tv118HeaderUs = tv118TimeUs();
++        client->tv118Tagged = TRUE;
++        continue;
++      }
+ 
+       if (rect.encoding == rfbEncodingXCursor ||
+ 	  rect.encoding == rfbEncodingRichCursor) {
+@@ -2561,7 +2597,10 @@
        client->GotFrameBufferUpdate(client, rect.r.x, rect.r.y, rect.r.w, rect.r.h);
      }
  
 -    if (!SendIncrementalFramebufferUpdateRequest(client))
-+    /* Only the validated H.264 handler can set tv117NextSent, on write success. */
-+    if (!client->tv117NextSent && !SendIncrementalFramebufferUpdateRequest(client))
++    /* A completed tagged H.264 body can delegate replenishment to the
++     * decoder callback. All other updates keep the usual fallback. */
++    if (!client->tv117NextSent && !client->tv118OwnNext &&
++        !SendIncrementalFramebufferUpdateRequest(client))
        return FALSE;
  
      if (client->FinishedFrameBufferUpdate)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "../Sources/TV117Request.h"
+#include "../Sources/TV118Client.h"
+#include <arpa/inet.h>
 #include <rfb/rfbclient.h>
 #include <assert.h>
 #include <errno.h>
@@ -12,6 +13,7 @@
 // Only the iOS decoder is replaced by a one-byte fixture.
 static int peer, advances;
 static bool enabled = true;
+static bool refresh, accepted;
 static TV117Request policy = {.ready = true};
 
 static void noRequest(void) {
@@ -35,6 +37,13 @@ static rfbBool rectangle(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect) {
         assert(type == rfbFramebufferUpdateRequest);
     }
     assert(ReadFromRFBServer(cl, &body, 1) && body == 'x');
+    if (cl->tv118Tagged) {
+        TV118Timing t;
+        accepted = tv118Accept(cl, &t);
+        assert(!cl->tv117SingleRect && !cl->tv117NextSent);
+        if (accepted) assert(cl->tv118ServiceUs == 0x010203u);
+        noRequest();
+    }
     return TRUE;
 }
 
@@ -54,6 +63,76 @@ static void update(rfbClient *cl, int count, bool reset, bool raw, int expectedE
     assert(recv(peer, reply, sizeof(reply), MSG_DONTWAIT) == (ssize_t)sizeof(reply));
     assert(!memcmp(reply, wanted, sizeof(wanted)));
     noRequest();
+}
+
+static void finished(rfbClient *cl) {
+    if (!cl->tv118OwnNext) return;
+    noRequest();
+    assert(tv118Complete(cl, &policy, refresh));
+    assert(cl->tv118Sent - cl->tv118Ack <= 2);
+}
+
+static void readRequest(bool full) {
+    uint8_t reply[10];
+    const uint8_t want[] = {3, (uint8_t)!full, 0,0,0,0,0,1,0,1};
+    assert(recv(peer, reply, sizeof(reply), MSG_DONTWAIT) == (ssize_t)sizeof(reply));
+    assert(!memcmp(reply, want, sizeof(want)));
+}
+
+static void tagged(rfbClient *cl, uint32_t ack, unsigned count, bool match) {
+    uint8_t input[] = {0,0,0,2, 0,0,0,0, 0,1,2,3, 0xd4,0x56,0x57,0x32,
+                       0,0,0,0,0,1,0,1,0,0,0,50, 0,0,0,1,0,0,0,0,'x'};
+    uint32_t id = htonl(ack);
+    memcpy(input + 4, &id, 4);
+    accepted = false;
+    assert(write(peer, input, sizeof(input)) == (ssize_t)sizeof(input));
+    assert(HandleRFBServerMessage(cl));
+    assert(accepted == match);
+    for (unsigned i = 0; i < count; ++i) readRequest(refresh);
+    noRequest();
+}
+
+static void testWindow(rfbClient *cl) {
+    cl->FinishedFrameBufferUpdate = finished;
+    cl->appData.encodingsString = "openh264 tvw2 raw";
+    assert(SetFormatAndEncodings(cl));
+    uint8_t header[sz_rfbSetPixelFormatMsg + sz_rfbSetEncodingsMsg];
+    assert(recv(peer, header, sizeof(header), MSG_WAITALL) == (ssize_t)sizeof(header));
+    unsigned n = header[sizeof(header) - 1];
+    uint32_t encs[256];
+    assert(n >= 3 && n < 256 && cl->tv118Offered);
+    assert(recv(peer, encs, n * 4, MSG_WAITALL) == (ssize_t)(n * 4));
+    assert(ntohl(encs[0]) == 50 && ntohl(encs[1]) == 0xd4565732u);
+    noRequest();
+
+    // No confirmation on an old server: the single-request path still works.
+    update(cl, 1, false, false, 1);
+    uint32_t id = cl->tv118Sent;
+    tagged(cl, id++, 2, true);
+    for (int i = 0; i < 120; ++i) tagged(cl, id++, 1, true);
+    tv117ReadDone(&policy, 50);
+    tagged(cl, id++, 0, true); // one remaining, no immediate refill
+    for (int i = 0; i < 3; ++i) {
+        tv117ReadDone(&policy, 4);
+        tagged(cl, id++, 1, true);
+    }
+    tv117ReadDone(&policy, 4);
+    tagged(cl, id++, 2, true);
+    policy.ready = false;
+    refresh = true;
+    tagged(cl, id++, 1, true); // recovery replaces the usual incremental
+    refresh = false;
+    policy.ready = true;
+    tagged(cl, cl->tv118Sent, 2, true); // refresh superseded the outstanding frame
+    tagged(cl, cl->tv118Sent - 3, 1, false); // unmatched, use standard fallback
+    update(cl, 1, false, true, 0);
+    // No extension offered: never accept an unsolicited private rectangle.
+    cl->tv118Offered = FALSE;
+    const uint8_t bad[] = {0,0,0,2,0,0,0,1,0,0,0,0,0xd4,0x56,0x57,0x32};
+    assert(write(peer, bad, sizeof(bad)) == (ssize_t)sizeof(bad));
+    assert(!HandleRFBServerMessage(cl));
+    noRequest();
+    puts("TVW2 wire PASS: opt-in, legacy, 120 updates, slow reads, refresh, Raw, opt-out");
 }
 
 int main(void) {
@@ -78,7 +157,8 @@ int main(void) {
     update(cl, 1, false, false, 0);
     enabled = true;
     update(cl, 1, false, false, 1);
+    testWindow(cl);
     rfbClientCleanup(cl);
     close(peer);
-    puts("RFB wire PASS: one request per update, early, raw, reset, multiple, disabled");
+    puts("RFB legacy wire PASS: one request per update, early, raw, reset, multiple, disabled");
 }
