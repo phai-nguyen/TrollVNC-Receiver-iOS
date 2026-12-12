@@ -26,7 +26,7 @@ static char sessionTag;
     CFTimeInterval _sampleStarted, _previousDecode;
     double _longestDecodeGap;
     int64_t _longestReadMs;
-    BOOL _didConnect;
+    CFTimeInterval _connectedAt;
     NSString *_failurePhase;
     NSString *_h264FailureReason;
     int _h264FailureError;
@@ -65,7 +65,7 @@ static rfbBool h264ReadFailure(VNCSession *session, NSString *phase, NSString *r
         session->_failurePhase = phase;
         session->_h264FailureReason = reason;
         session->_h264FailureError = read.error;
-        session.log([NSString stringWithFormat:@"V10.9 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
+        session.log([NSString stringWithFormat:@"V10.10 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
             phase, reason, (unsigned long long)(session->_h264FramesReceived + 1), expected, read.bytes,
             (long long)read.firstMs, (long long)read.lastMs, (long long)read.elapsedMs, read.error]);
     }
@@ -91,7 +91,7 @@ static void reportVideoRate(VNCSession *session) {
     session->_previousDecode = now;
     if (!session->_sampleStarted) {
         session->_sampleStarted = now;
-        session.log([NSString stringWithFormat:@"V10.9 RFB50 encoding=50 hardwareActive=%ld",
+        session.log([NSString stringWithFormat:@"V10.10 RFB50 encoding=50 hardwareActive=%ld",
             (long)session.decoder.hardwareActive]);
     } else if (now - session->_sampleStarted >= 2.0) {
         unsigned submitted, dropped;
@@ -100,7 +100,7 @@ static void reportVideoRate(VNCSession *session) {
             dropped = session->_presentationDrops;
         }
         double elapsed = now - session->_sampleStarted;
-        session.log([NSString stringWithFormat:@"V10.9 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld",
+        session.log([NSString stringWithFormat:@"V10.10 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld",
             (unsigned long long)session->_h264FramesReceived,
             (session->_videoFrames - session->_sampleDecoded) / elapsed,
             (submitted - session->_sampleSubmitted) / elapsed, dropped - session->_sampleDrops,
@@ -155,14 +155,14 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
     uint64_t frame = ++session->_h264FramesReceived;
     session->_longestReadMs = MAX(session->_longestReadMs, headerRead.elapsedMs + read.elapsedMs);
     if (frame == 1 || frame % 120 == 0) {
-        session.log([NSString stringWithFormat:@"V10.9 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
+        session.log([NSString stringWithFormat:@"V10.10 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
             (unsigned long long)frame, read.bytes, (flags & 3) != 0, (long long)headerRead.elapsedMs,
             (long long)read.firstMs, (long long)read.lastMs]);
     }
     CVPixelBufferRef pixel = [session.decoder copyFrame:payload flags:flags width:cl->width height:cl->height];
     if (!pixel) {
         if (++session->_decodeDrops == 1 || session->_decodeDrops % 60 == 0)
-            session.log(@"V10.9 RFB50 đang chờ khung khóa sau lỗi giải mã");
+            session.log(@"V10.10 RFB50 đang chờ khung khóa sau lỗi giải mã");
         [session.decoder reset];
         return TRUE;
     }
@@ -212,7 +212,7 @@ static void finishFrame(rfbClient *cl) {
         s->_videoRect = s->_rawRect = NO;
         if (!pixels) return;
         if (s->_displayingH264) {
-            s.log(@"V10.9 RFB50 fallback=image-rfb");
+            s.log(@"V10.10 RFB50 fallback=image-rfb");
             s->_displayingH264 = NO;
             [s.decoder reset];
         }
@@ -274,7 +274,7 @@ static void finishFrame(rfbClient *cl) {
                 self.status(@"Không kết nối được hoặc xác thực thất bại",NO);return;
             }
             if(cl->authScheme!=rfbVncAuth){rfbClientCleanup(cl);free(self->_pixels);self->_pixels=NULL;self.status(@"Máy chủ không dùng xác thực VNC yêu cầu",NO);return;}
-            self->_didConnect = YES;
+            self->_connectedAt = CACurrentMediaTime();
             self.status(@"Đã kết nối",YES);
             BOOL ok=YES;
             while(!atomic_load(&self->_cancel)&&ok){
@@ -321,7 +321,7 @@ static void finishFrame(rfbClient *cl) {
                 dropped = self->_presentationDrops;
                 [self.events removeAllObjects];
             }
-            self.log([NSString stringWithFormat:@"V10.9 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u",
+            self.log([NSString stringWithFormat:@"V10.10 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u",
                 self.useH264 ? @"H264" : @"RFB", atomic_load(&self->_cancel) ? @"user-stop" : (self->_failurePhase ?: @"unknown"),
                 self->_h264FailureReason ?: @"-", ok ? 0 : terminalError, (unsigned long long)self->_h264FramesReceived,
                 self->_videoFrames, submitted, self->_decodeDrops, dropped,
@@ -456,7 +456,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     self.delegate = self;
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.11 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.12 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -490,7 +490,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     h264Row.distribution = UIStackViewDistributionEqualSpacing;
     _h264Switch.accessibilityLabel = @"H.264 qua RFB";
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.11 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.12 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -598,10 +598,14 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
                 me.selectedIndex = 1;
                 return;
             }
-            BOOL retryable = current->_didConnect && !atomic_load(&current->_cancel) &&
+            BOOL retryable = current->_connectedAt > 0 && !atomic_load(&current->_cancel) &&
                 ![current->_failurePhase hasSuffix:@"invalid"];
-            if (!retry || !me.reconnectSwitch.isOn || !retryable ||
+            // Re-arm after a resumed connection has been stable, without looping on immediate failures.
+            BOOL canRetry = retry || (current->_connectedAt > 0 && CACurrentMediaTime() - current->_connectedAt >= 5);
+            if (!canRetry || !me.reconnectSwitch.isOn || !retryable ||
                 UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+                if (!canRetry && retryable && me.reconnectSwitch.isOn)
+                    [me addLog:@"RFB dừng thử lại vì phiên vừa nối lại đã ngắt trong 5 giây đầu"];
                 [me finishRFBSession];
                 return;
             }
