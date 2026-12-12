@@ -20,7 +20,6 @@ static void tv106Decoded(void *context, void *frame, OSStatus status, VTDecodeIn
 @implementation TV106Decoder {
     CMVideoFormatDescriptionRef _format;
     VTDecompressionSessionRef _session;
-    unsigned _sequence;
     NSInteger _hardwareActive;
 }
 
@@ -39,7 +38,6 @@ static void tv106Decoded(void *context, void *frame, OSStatus status, VTDecodeIn
         CFRelease(_format);
         _format = NULL;
     }
-    _sequence = 0;
     _hardwareActive = -1;
 }
 
@@ -100,7 +98,7 @@ static void tv106Decoded(void *context, void *frame, OSStatus status, VTDecodeIn
     OSStatus code = CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, n, kCFAllocatorDefault,
         NULL, 0, n, kCMBlockBufferAssureMemoryNowFlag, &block);
     if (code == noErr) code = CMBlockBufferReplaceDataBytes(avcc.bytes, block, 0, n);
-    CMSampleTimingInfo timing = {kCMTimeInvalid, CMTimeMake(_sequence++, 30), kCMTimeInvalid};
+    CMSampleTimingInfo timing = {kCMTimeInvalid, CMClockGetTime(CMClockGetHostTimeClock()), kCMTimeInvalid};
     if (code == noErr) code = CMSampleBufferCreateReady(kCFAllocatorDefault, block, _format, 1, 1,
         &timing, 1, &n, &sample);
     if (code == noErr) {
