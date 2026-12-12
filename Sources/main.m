@@ -11,6 +11,7 @@
 #import "TV106Decoder.h"
 #import "TV101OpenH264.h"
 #import "TV108RFBRead.h"
+#import "TV116LatestFrame.h"
 
 @class VNCSession;
 static char sessionTag;
@@ -19,7 +20,12 @@ enum { TVGapOverflowMs = 251 };
 @public
     uint8_t *_pixels;
     atomic_bool _cancel;
-    BOOL _framePending;
+    BOOL _framePending; // Raw RFB only
+    TV116LatestFrame _latest;
+    unsigned _replaced, _discarded, _gapsOver33, _readsOver16;
+    uint64_t _sampleReceived, _slowReadFrame;
+    uint32_t _slowReadBytes;
+    double _maxPendingAgeMs;
     CFTimeInterval _lastFrame;
     BOOL _videoRect, _rawRect, _displayingH264;
     NSData *_pendingH264;
@@ -27,7 +33,7 @@ enum { TVGapOverflowMs = 251 };
     unsigned _requestBeforeDecode, _inlineDecodes;
     unsigned _videoFrames, _decodeDrops, _pointerEvents, _keyEvents;
     unsigned _submitted, _presentationDrops, _sampleDecoded, _sampleSubmitted, _sampleDrops;
-    unsigned _uiBusyDrops, _submitFailures;
+    unsigned _submitFailures;
     double _maxPrepareMs, _maxVTDecodeMs, _maxUIQueueMs;
     CFTimeInterval _sampleStarted, _previousDecode;
     CFTimeInterval _lastH264Read;
@@ -58,6 +64,20 @@ enum { TVGapOverflowMs = 251 };
 @end
 static VNCSession *owner(rfbClient *cl) { return (__bridge VNCSession *)rfbClientGetClientData(cl, &sessionTag); }
 static char *passwordFor(rfbClient *cl) { return strdup(owner(cl).password.UTF8String ?: ""); }
+// Discard detached images outside the session lock. A stale dispatch block
+// cannot take a new frame across a change of framebuffer, mode or session.
+static void clearLatest(VNCSession *s) {
+    CVPixelBufferRef stale;
+    @synchronized (s) {
+        stale = tv116Clear(&s->_latest);
+        if (stale) {
+            s->_discarded++;
+            s->_presentationDrops++;
+        }
+    }
+    if (stale) CVPixelBufferRelease(stale);
+}
+
 static rfbBool allocFB(rfbClient *cl) {
     VNCSession *s=owner(cl);
     if (!s || cl->width<1 || cl->height<1 || cl->width>4096 || cl->height>4096) return FALSE;
@@ -65,6 +85,7 @@ static rfbBool allocFB(rfbClient *cl) {
     uint8_t *p=calloc(1,count); if(!p) return FALSE;
     free(s->_pixels); s->_pixels=p; cl->frameBuffer=p;
     s->_pendingH264 = nil;
+    clearLatest(s);
     [s.decoder reset];
     s->_videoRect = s->_rawRect = NO;
     s.log([NSString stringWithFormat:@"Framebuffer: %d × %d",cl->width,cl->height]);
@@ -76,7 +97,7 @@ static rfbBool h264ReadFailure(VNCSession *session, NSString *phase, NSString *r
         session->_failurePhase = phase;
         session->_h264FailureReason = reason;
         session->_h264FailureError = read.error;
-        session.log([NSString stringWithFormat:@"v0.3.15 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
+        session.log([NSString stringWithFormat:@"v0.3.16 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
             phase, reason, (unsigned long long)(session->_h264FramesReceived + 1), expected, read.bytes,
             (long long)read.firstMs, (long long)read.lastMs, (long long)read.elapsedMs, read.error]);
     }
@@ -102,11 +123,13 @@ static void reportVideoRate(VNCSession *session) {
     session->_previousDecode = now;
     if (!session->_sampleStarted) {
         session->_sampleStarted = now;
-        session.log([NSString stringWithFormat:@"v0.3.15 RFB50 encoding=50 submitGapOverflowMs=251 hardwareActive=%ld",
+        session->_sampleReceived = session->_h264FramesReceived;
+        session->_sampleDecoded = session->_videoFrames;
+        session.log([NSString stringWithFormat:@"v0.3.16 RFB50 encoding=50 submitGapOverflowMs=251 hardwareActive=%ld",
             (long)session.decoder.hardwareActive]);
     } else if (now - session->_sampleStarted >= 2.0) {
-        unsigned submitted, dropped, busy, failed, submitGapSamples, submitGapP95 = 0;
-        double maxUIQueueMs;
+        unsigned submitted, dropped, replaced, discarded, failed, gapsOver33, submitGapSamples, submitGapP95 = 0;
+        double maxUIQueueMs, maxPendingAgeMs;
         @synchronized (session) {
             submitGapSamples = session->_submitGapCount;
             unsigned rank = submitGapSamples - submitGapSamples / 20;
@@ -121,22 +144,32 @@ static void reportVideoRate(VNCSession *session) {
             session->_submitGapCount = 0;
             submitted = session->_submitted;
             dropped = session->_presentationDrops;
-            busy = session->_uiBusyDrops;
+            replaced = session->_replaced;
+            discarded = session->_discarded;
+            gapsOver33 = session->_gapsOver33;
+            session->_gapsOver33 = 0;
+            maxPendingAgeMs = session->_maxPendingAgeMs;
+            session->_maxPendingAgeMs = 0;
             failed = session->_submitFailures;
             maxUIQueueMs = session->_maxUIQueueMs;
             session->_maxUIQueueMs = 0;
         }
         double elapsed = now - session->_sampleStarted;
-        session.log([NSString stringWithFormat:@"v0.3.15 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld longestReceiveGapMs=%.0f maxPostReadMs=%.1f maxDecodeWorkMs=%.1f submitGapP95Ms=%u submitGapSamples=%u",
+        session.log([NSString stringWithFormat:@"v0.3.16 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld longestReceiveGapMs=%.0f maxPostReadMs=%.1f maxDecodeWorkMs=%.1f submitGapP95Ms=%u submitGapSamples=%u receiveFPS=%.1f submitGapsOver33Ms=%u",
             (unsigned long long)session->_h264FramesReceived,
             (session->_videoFrames - session->_sampleDecoded) / elapsed,
             (submitted - session->_sampleSubmitted) / elapsed, dropped - session->_sampleDrops,
             session->_longestDecodeGap * 1000.0, (long long)session->_longestReadMs,
             session->_longestReceiveGap * 1000.0, session->_longestPostRead * 1000.0,
-            session->_longestDecodeWork * 1000.0, submitGapP95, submitGapSamples]);
-        session.log([NSString stringWithFormat:@"v0.3.15 RFB50 phase=timing frame=%llu maxPrepareMs=%.2f maxVTDecodeMs=%.2f maxUIQueueMs=%.2f uiBusyDropsTotal=%u submitFailuresTotal=%u",
+            session->_longestDecodeWork * 1000.0, submitGapP95, submitGapSamples,
+            (session->_h264FramesReceived - session->_sampleReceived) / elapsed, gapsOver33]);
+        session.log([NSString stringWithFormat:@"v0.3.16 RFB50 phase=timing frame=%llu maxPrepareMs=%.2f maxVTDecodeMs=%.2f maxUIQueueMs=%.2f maxPendingAgeMs=%.2f replacedTotal=%u discardedTotal=%u submitFailuresTotal=%u readsOver16Ms=%u slowReadFrame=%llu slowReadBytes=%u",
             (unsigned long long)session->_h264FramesReceived, session->_maxPrepareMs,
-            session->_maxVTDecodeMs, maxUIQueueMs, busy, failed]);
+            session->_maxVTDecodeMs, maxUIQueueMs, maxPendingAgeMs, replaced, discarded, failed,
+            session->_readsOver16, (unsigned long long)session->_slowReadFrame, session->_slowReadBytes]);
+        session->_sampleReceived = session->_h264FramesReceived;
+        session->_slowReadFrame = 0;
+        session->_slowReadBytes = session->_readsOver16 = 0;
         session->_maxPrepareMs = session->_maxVTDecodeMs = 0;
         session->_sampleStarted = now;
         session->_sampleDecoded = session->_videoFrames;
@@ -162,54 +195,70 @@ static void decodePendingH264(VNCSession *session, int width, int height) {
     session->_maxVTDecodeMs = MAX(session->_maxVTDecodeMs, timing.decodeMs);
     session->_longestDecodeWork = MAX(session->_longestDecodeWork, CACurrentMediaTime() - started);
     if (!pixel) {
+        if (flags & 3) clearLatest(session);
         if (++session->_decodeDrops == 1 || session->_decodeDrops % 60 == 0)
-            session.log(@"v0.3.15 RFB50 đang chờ khung khóa sau lỗi giải mã");
+            session.log(@"v0.3.16 RFB50 đang chờ khung khóa sau lỗi giải mã");
         [session.decoder reset];
         return;
     }
     session->_displayingH264 = YES;
     session->_videoFrames++;
     reportVideoRate(session);
-    BOOL queued = NO;
-    @synchronized(session) {
-        if (!session->_framePending) {
-            session->_framePending = YES;
-            queued = YES;
-        }
-    }
-    if (queued) {
-        const CFTimeInterval enqueued = CACurrentMediaTime();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            const CFTimeInterval queueMs = (CACurrentMediaTime() - enqueued) * 1000.0;
-            BOOL active = !atomic_load(&session->_cancel);
-            BOOL submitted = active && session.video(pixel, width, height, (flags & 3) != 0);
-            CVPixelBufferRelease(pixel);
-            @synchronized (session) {
-                session->_framePending = NO;
-                session->_maxUIQueueMs = MAX(session->_maxUIQueueMs, queueMs);
-                if (submitted) {
-                    CFTimeInterval now = CACurrentMediaTime();
-                    if (session->_previousSubmit > 0) {
-                        double gapMs = ceil((now - session->_previousSubmit) * 1000.0);
-                        unsigned bucket = (unsigned)MIN(gapMs, TVGapOverflowMs);
-                        session->_submitGaps[bucket]++;
-                        session->_submitGapCount++;
-                    }
-                    session->_previousSubmit = now;
-                    session->_submitted++;
-                } else {
-                    session->_presentationDrops++;
-                    if (active) session->_submitFailures++;
-                }
-            }
-        });
-    } else {
-        CVPixelBufferRelease(pixel);
-        @synchronized (session) {
+    // Decoder output is retained. Only coalesce finished pixel buffers, never
+    // compressed access units. The first offer schedules one main-queue drain.
+    const CFTimeInterval enqueued = CACurrentMediaTime();
+    CVPixelBufferRef old = NULL;
+    uint64_t ticket = 0;
+    @synchronized (session) {
+        if (atomic_load(&session->_cancel)) {
             session->_presentationDrops++;
-            session->_uiBusyDrops++;
+            session->_discarded++;
+            old = pixel;
+        } else {
+            old = tv116Offer(&session->_latest,
+                (TV116Frame){pixel, width, height, (flags & 3) != 0, enqueued});
+            ticket = session->_latest.ticket;
+            if (old) {
+                session->_presentationDrops++;
+                session->_replaced++;
+            }
         }
     }
+    if (old) {
+        CVPixelBufferRelease(old);
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        TV116Frame frame;
+        @synchronized (session) {
+            frame = tv116Take(&session->_latest, ticket);
+        }
+        if (!frame.pixel) return;
+        CFTimeInterval startedUI = CACurrentMediaTime();
+        BOOL active = !atomic_load(&session->_cancel);
+        BOOL submitted = active && session.video(frame.pixel, frame.width, frame.height, frame.reset);
+        CVPixelBufferRelease(frame.pixel);
+        @synchronized (session) {
+            session->_maxUIQueueMs = MAX(session->_maxUIQueueMs, (startedUI - enqueued) * 1000.0);
+            session->_maxPendingAgeMs = MAX(session->_maxPendingAgeMs, (startedUI - frame.readyAt) * 1000.0);
+            if (submitted) {
+                CFTimeInterval now = CACurrentMediaTime();
+                if (session->_previousSubmit > 0) {
+                    double gapMs = ceil((now - session->_previousSubmit) * 1000.0);
+                    unsigned bucket = (unsigned)MIN(gapMs, TVGapOverflowMs);
+                    session->_submitGaps[bucket]++;
+                    session->_submitGapCount++;
+                    if (gapMs > 33) session->_gapsOver33++;
+                }
+                session->_previousSubmit = now;
+                session->_submitted++;
+            } else {
+                session->_presentationDrops++;
+                if (active) session->_submitFailures++;
+                else session->_discarded++;
+            }
+        }
+    });
 }
 
 static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect) {
@@ -244,7 +293,10 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
                                (TV108ReadResult){.firstMs = -1, .lastMs = -1});
     session->_videoRect = YES;
     if (!size) {
-        if (flags & 3) [session.decoder reset];
+        if (flags & 3) {
+            clearLatest(session);
+            [session.decoder reset];
+        }
         return TRUE;
     }
     NSMutableData *payload = [NSMutableData dataWithLength:size];
@@ -260,9 +312,15 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
         session->_longestReceiveGap = MAX(session->_longestReceiveGap, now - session->_lastH264Read);
     session->_lastH264Read = now;
     uint64_t frame = ++session->_h264FramesReceived;
-    session->_longestReadMs = MAX(session->_longestReadMs, headerRead.elapsedMs + read.elapsedMs);
+    int64_t readMs = headerRead.elapsedMs + read.elapsedMs;
+    if (readMs > 16) session->_readsOver16++;
+    if (readMs > session->_longestReadMs) {
+        session->_slowReadFrame = frame;
+        session->_slowReadBytes = size;
+        session->_longestReadMs = readMs;
+    }
     if (frame == 1 || frame % 120 == 0 || size >= 65536 || (flags & 3)) {
-        session.log([NSString stringWithFormat:@"v0.3.15 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
+        session.log([NSString stringWithFormat:@"v0.3.16 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
             (unsigned long long)frame, read.bytes, (flags & 3) != 0, (long long)headerRead.elapsedMs,
             (long long)read.firstMs, (long long)read.lastMs]);
     }
@@ -293,7 +351,8 @@ static void finishFrame(rfbClient *cl) {
         s->_videoRect = s->_rawRect = NO;
         if (!pixels) return;
         if (s->_displayingH264) {
-            s.log(@"v0.3.15 RFB50 fallback=image-rfb");
+            s.log(@"v0.3.16 RFB50 fallback=image-rfb");
+            clearLatest(s);
             s->_displayingH264 = NO;
             [s.decoder reset];
         }
@@ -314,7 +373,7 @@ static void finishFrame(rfbClient *cl) {
 }
 @implementation VNCSession
 - (instancetype)init { if((self=[super init])) { atomic_init(&_cancel,false);_events=[NSMutableArray array]; } return self; }
-- (void)stop { atomic_store(&_cancel,true); }
+- (void)stop { atomic_store(&_cancel,true); clearLatest(self); }
 - (void)pointerX:(int)x y:(int)y mask:(int)mask {
     @synchronized(self){
         if(atomic_load(&_cancel))return;
@@ -396,17 +455,19 @@ static void finishFrame(rfbClient *cl) {
             }
             int terminalError = self->_h264FailureReason ? self->_h264FailureError : errno;
             if(ok)SendPointerEvent(cl,0,0,0);
-            unsigned submitted, dropped;
-            @synchronized (self) {
-                submitted = self->_submitted;
-                dropped = self->_presentationDrops;
-                [self.events removeAllObjects];
-            }
-            self.log([NSString stringWithFormat:@"v0.3.15 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u requestBeforeDecode=%u inlineDecodes=%u",
-                self.useH264 ? @"H264" : @"RFB", atomic_load(&self->_cancel) ? @"user-stop" : (self->_failurePhase ?: @"unknown"),
-                self->_h264FailureReason ?: @"-", ok ? 0 : terminalError, (unsigned long long)self->_h264FramesReceived,
-                self->_videoFrames, submitted, self->_decodeDrops, dropped,
-                self->_pointerEvents, self->_keyEvents, self->_requestBeforeDecode, self->_inlineDecodes]);
+            clearLatest(self);
+            @synchronized (self) { [self.events removeAllObjects]; }
+            // Wait for any already-running UI submission by ordering the final
+            // counters after it on the main queue, without blocking the reader.
+            BOOL userStop = atomic_load(&self->_cancel);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.log([NSString stringWithFormat:@"v0.3.16 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u requestBeforeDecode=%u inlineDecodes=%u replacedTotal=%u discardedTotal=%u submitFailuresTotal=%u",
+                    self.useH264 ? @"H264" : @"RFB", userStop ? @"user-stop" : (self->_failurePhase ?: @"unknown"),
+                    self->_h264FailureReason ?: @"-", ok ? 0 : terminalError, (unsigned long long)self->_h264FramesReceived,
+                    self->_videoFrames, self->_submitted, self->_decodeDrops, self->_presentationDrops,
+                    self->_pointerEvents, self->_keyEvents, self->_requestBeforeDecode, self->_inlineDecodes,
+                    self->_replaced, self->_discarded, self->_submitFailures]);
+            });
             self->_pendingH264 = nil;
             [self.decoder reset];
             rfbClientCleanup(cl);free(self->_pixels);self->_pixels=NULL;
@@ -521,6 +582,8 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
 @property(nonatomic,strong) UILabel *connectionState,*viewerState;
 @property(nonatomic,strong) RemoteCanvas *canvas;
 @property(nonatomic,strong) UITextView *logs;
+@property(nonatomic,strong) NSDateFormatter *logClock;
+@property(nonatomic) BOOL logRefreshPending;
 @property(nonatomic,strong) VNCSession *session;
 @property(nonatomic,strong) UIViewController *viewer,*connection,*logVC,*settingsVC;
 @property(nonatomic,strong) UIStackView *viewerBar;
@@ -538,7 +601,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     self.delegate = self;
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.15 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.16 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -572,7 +635,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     h264Row.distribution = UIStackViewDistributionEqualSpacing;
     _h264Switch.accessibilityLabel = @"H.264 qua RFB";
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.15 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.16 · Native RFB",12,NO)],13) in:_connection];
 }
 - (void)makeViewer{
     _viewer=[self page:@"Điều khiển" icon:@"display"];
@@ -624,9 +687,39 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
 }
 
 - (void)viewOnlyChanged:(UISwitch*)sw{[_canvas releaseTouch];_canvas.viewOnly=sw.on;[self addLog:sw.on?@"Chế độ chỉ xem":@"Chế độ điều khiển"];}
-- (void)addLog:(NSString*)message{
-    if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{[self addLog:message];});return;}
-    NSDateFormatter*f=[NSDateFormatter new];f.dateFormat=@"HH:mm:ss.SSS";[_entries addObject:[NSString stringWithFormat:@"[%@] %@",[f stringFromDate:NSDate.date],message]];if(_entries.count>500)[_entries removeObjectAtIndex:0];_logs.text=[_entries componentsJoinedByString:@"\n"];if(_logs.text.length)[_logs scrollRangeToVisible:NSMakeRange(_logs.text.length-1,1)];
+- (void)refreshVisibleLog {
+    if (self.selectedViewController != _logVC) return;
+    BOOL follow = !_logs.text.length ||
+        _logs.contentOffset.y + _logs.bounds.size.height >= _logs.contentSize.height - 40;
+    CGPoint offset = _logs.contentOffset;
+    _logs.text = [_entries componentsJoinedByString:@"\n"];
+    if (follow && _logs.text.length) [_logs scrollRangeToVisible:NSMakeRange(_logs.text.length - 1, 1)];
+    else _logs.contentOffset = offset;
+}
+- (void)tabBarController:(UITabBarController *)bar didSelectViewController:(UIViewController *)vc {
+    if (vc == _logVC) [self refreshVisibleLog];
+}
+- (void)appendLog:(NSString *)message at:(NSDate *)date {
+    if (!_logClock) {
+        _logClock = [NSDateFormatter new];
+        _logClock.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        _logClock.dateFormat = @"HH:mm:ss.SSS";
+    }
+    [_entries addObject:[NSString stringWithFormat:@"[%@] %@", [_logClock stringFromDate:date], message]];
+    if (_entries.count > 500) [_entries removeObjectAtIndex:0];
+    if (self.selectedViewController != _logVC || _logRefreshPending) return;
+    _logRefreshPending = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        self.logRefreshPending = NO;
+        [self refreshVisibleLog];
+    });
+}
+- (void)addLog:(NSString *)message {
+    // Timestamp the event before waiting for UIKit. TXT export uses the entries
+    // directly and remains current while the log view is hidden.
+    NSDate *date = NSDate.date;
+    if (NSThread.isMainThread) [self appendLog:message at:date];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self appendLog:message at:date]; });
 }
 - (void)connect{
     [self.view endEditing:YES];if(_session){[self disconnect];return;}
