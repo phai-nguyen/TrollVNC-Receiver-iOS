@@ -1,6 +1,6 @@
 --- a/include/rfb/rfbclient.h
 +++ b/include/rfb/rfbclient.h
-@@ -489,6 +489,15 @@
+@@ -489,6 +489,16 @@
  
          /* flag to indicate wheter updateRect is managed by lib or user */
          rfbBool isUpdateRectManagedByLib;
@@ -11,6 +11,7 @@
 +
 +        /* Private two-request window. Only the socket reader touches these. */
 +        rfbBool tv118Offered, tv118Tagged, tv118OwnNext;
++        rfbBool tv122Offered, tv122Tagged, tv122Confirmed;
 +        uint32_t tv118Sent, tv118Ack, tv118ServiceUs;
 +        uint64_t tv118StartUs[2], tv118FinishUs[2], tv118HeaderUs;
  } rfbClient;
@@ -18,15 +19,16 @@
  /* cursor.c */
 --- a/src/libvncclient/rfbclient.c
 +++ b/src/libvncclient/rfbclient.c
-@@ -1280,6 +1280,7 @@
+@@ -1280,6 +1280,8 @@
    se->type = rfbSetEncodings;
    se->pad = 0;
    se->nEncodings = 0;
 +  client->tv118Offered = FALSE;
++  client->tv122Offered = client->tv122Tagged = client->tv122Confirmed = FALSE;
  
    if (client->appData.encodingsString) {
      const char *encStr = client->appData.encodingsString;
-@@ -1293,7 +1294,13 @@
+@@ -1293,7 +1295,17 @@
  	encStrLen = strlen(encStr);
        }
  
@@ -37,11 +39,15 @@
 +                 se->nEncodings == 1 && encs[0] == rfbClientSwap32IfLE(50)) {
 +        encs[se->nEncodings++] = rfbClientSwap32IfLE(0xd4565732u);
 +        client->tv118Offered = TRUE;
++      } else if (encStrLen == 5 && strncasecmp(encStr,"tvsr1",5) == 0 &&
++                 client->tv118Offered && se->nEncodings == 2) {
++        encs[se->nEncodings++] = rfbClientSwap32IfLE(0xd4535231u);
++        client->tv122Offered = TRUE;
 +      } else if (strncasecmp(encStr,"raw",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingRaw);
        } else if (strncasecmp(encStr,"copyrect",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingCopyRect);
-@@ -1485,6 +1492,13 @@
+@@ -1485,6 +1497,13 @@
  }
  
  
@@ -55,7 +61,7 @@
  /*
   * SendFramebufferUpdateRequest.
   */
-@@ -1508,8 +1522,15 @@
+@@ -1508,8 +1527,15 @@
    fur.w = rfbClientSwap16IfLE(w);
    fur.h = rfbClientSwap16IfLE(h);
  
@@ -71,13 +77,14 @@
  
    return TRUE;
  }
-@@ -2094,12 +2115,16 @@
+@@ -2094,12 +2120,17 @@
        return FALSE;
  
      msg.fu.nRects = rfbClientSwap16IfLE(msg.fu.nRects);
 +    client->tv117SingleRect = (msg.fu.nRects == 1);
 +    client->tv117NextSent = FALSE;
 +    client->tv118Tagged = client->tv118OwnNext = FALSE;
++    client->tv122Tagged = FALSE;
  
      for (i = 0; i < msg.fu.nRects; i++) {
        if (!ReadFromRFBServer(client, (char *)&rect, sz_rfbFramebufferUpdateRectHeader))
@@ -88,14 +95,15 @@
        if (rect.encoding == rfbEncodingLastRect)
  	break;
  
-@@ -2108,6 +2133,17 @@
-       rect.r.w = rfbClientSwap16IfLE(rect.r.w);
+@@ -2109,6 +2140,19 @@
        rect.r.h = rfbClientSwap16IfLE(rect.r.h);
  
-+
+
 +      /* TVW2 confirms this server supports the window. The 8 bytes
 +       * preceding the pseudo-encoding are metadata, never pixel geometry. */
-+      if (rect.encoding == 0xd4565732u) {
++      if (rect.encoding == 0xd4565732u || rect.encoding == 0xd4535231u) {
++        if (rect.encoding == 0xd4535231u && !client->tv122Offered) return FALSE;
++        client->tv122Tagged = rect.encoding == 0xd4535231u;
 +        if (!client->tv118Offered || i != 0 || msg.fu.nRects != 2) return FALSE;
 +        client->tv118Ack = ((uint32_t)rect.r.x << 16) | rect.r.y;
 +        client->tv118ServiceUs = ((uint32_t)rect.r.w << 16) | rect.r.h;
@@ -103,10 +111,11 @@
 +        client->tv118Tagged = TRUE;
 +        continue;
 +      }
- 
++
        if (rect.encoding == rfbEncodingXCursor ||
  	  rect.encoding == rfbEncodingRichCursor) {
-@@ -2561,7 +2597,10 @@
+
+@@ -2561,7 +2605,10 @@
        client->GotFrameBufferUpdate(client, rect.r.x, rect.r.y, rect.r.w, rect.r.h);
      }
  

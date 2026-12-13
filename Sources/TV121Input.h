@@ -10,7 +10,7 @@
 // Producers and the single RFB reader hold the same session lock only for
 // queue operations. Do not hold it while writing to the network.
 enum { TV121Capacity = 256 };
-typedef enum { TV121Down, TV121Move, TV121Up, TV121Key } TV121Kind;
+typedef enum { TV121Down, TV121Move, TV121Up, TV121Key, TV122Mark } TV121Kind;
 typedef struct {
     double at;
     int x, y;
@@ -39,6 +39,16 @@ static inline void tv121Pointer(TV121Input *q, int x, int y, int mask, double at
     }
     q->events[q->count++] = (TV121Event){.kind=kind,.at=at,.x=x,.y=y,.pressed=pressed};
     q->pressed = pressed;
+}
+// A marker shares the input queue only for ordering. It can never become a
+// pointer or key event, break an active gesture, or evict an input event.
+static inline bool tv122EndsDirect(TV121Event e) {
+    return e.pressed && (e.kind == TV121Down || e.kind == TV121Move || e.kind == TV121Key);
+}
+static inline bool tv122Mark(TV121Input *q, bool direct, double at) {
+    if (q->pressed || q->count >= TV121Capacity-1) return false;
+    q->events[q->count++] = (TV121Event){.kind=TV122Mark,.at=at,.pressed=direct};
+    return true;
 }
 static inline void tv121Key(TV121Input *q, uint32_t key, bool pressed, double at) {
     if (q->count < TV121Capacity)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../Sources/TV120Body.h"
 #include "../Sources/TV121Input.h"
+#include "../Sources/TV122Marker.h"
 #include <pthread.h>
 #include <arpa/inet.h>
 #include <rfb/rfbclient.h>
@@ -14,6 +15,7 @@
 // Exercise the exact patched LibVNCClient message loop on an in-memory peer.
 // Only the iOS decoder is replaced by a one-byte fixture.
 static int peer, advances, primes;
+static bool sourceAck;
 static bool primed, slowBody, decodeError;
 static bool enabled = true;
 static bool refresh, accepted;
@@ -42,6 +44,7 @@ static rfbBool rectangle(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect) {
     if (cl->tv118Tagged) {
         TV118Timing t;
         accepted = tv118Accept(cl, &t);
+        tv122Confirm(cl, accepted);
         assert(!cl->tv117SingleRect && !cl->tv117NextSent);
         if (accepted) assert(cl->tv118ServiceUs == 0x010203u);
         const bool expected = accepted && policy.ready && cl->tv118Sent == cl->tv118Ack;
@@ -102,6 +105,10 @@ static void tagged(rfbClient *cl, uint32_t ack, unsigned count, bool match) {
     uint8_t input[] = {0,0,0,2, 0,0,0,0, 0,1,2,3, 0xd4,0x56,0x57,0x32,
                        0,0,0,0,0,1,0,1,0,0,0,50, 0,0,0,1,0,0,0,0,'x'};
     uint32_t id = htonl(ack);
+    if (sourceAck) {
+        uint32_t tag = htonl(0xd4535231u);
+        memcpy(input + 12,&tag,4);
+    }
     memcpy(input + 4, &id, 4);
     accepted = primed = false;
     assert(write(peer, input, sizeof(input)) == (ssize_t)sizeof(input));
@@ -210,7 +217,7 @@ static void testInput(rfbClient *cl) {
 
 static void testWindow(rfbClient *cl) {
     cl->FinishedFrameBufferUpdate = finished;
-    cl->appData.encodingsString = "openh264 tvw2 raw";
+    cl->appData.encodingsString = "openh264 tvw2 tvsr1 raw";
     assert(SetFormatAndEncodings(cl));
     uint8_t header[sz_rfbSetPixelFormatMsg + sz_rfbSetEncodingsMsg];
     assert(recv(peer, header, sizeof(header), MSG_WAITALL) == (ssize_t)sizeof(header));
@@ -219,13 +226,29 @@ static void testWindow(rfbClient *cl) {
     assert(n >= 3 && n < 256 && cl->tv118Offered);
     assert(recv(peer, encs, n * 4, MSG_WAITALL) == (ssize_t)(n * 4));
     assert(ntohl(encs[0]) == 50 && ntohl(encs[1]) == 0xd4565732u);
+    assert(n >= 4 && ntohl(encs[2]) == 0xd4535231u && cl->tv122Offered);
+    assert(!cl->tv122Confirmed && tv122SendMarker(cl,3));
     noRequest();
 
     // No confirmation on an old server: the single-request path still works.
     update(cl, 1, false, false, 1);
     uint32_t id = cl->tv118Sent;
     tagged(cl, id++, 2, true);
-    for (int i = 0; i < 120; ++i) tagged(cl, id++, 1, true);
+    assert(!cl->tv122Confirmed && tv122SendMarker(cl,3));
+    noRequest();
+    sourceAck = true;
+    tagged(cl, id++, 1, true);
+    assert(cl->tv122Confirmed);
+    uint32_t before = cl->tv118Sent, ack = cl->tv118Ack;
+    const uint8_t markers[] = {214,'S','1',1,0,0,0,1,214,'S','1',0,0,0,0,1};
+    uint8_t actual[sizeof(markers)];
+    assert(tv122SendMarker(cl,3) && tv122SendMarker(cl,2));
+    assert(recv(peer,actual,sizeof(actual),MSG_WAITALL)==(ssize_t)sizeof(actual));
+    assert(!memcmp(actual,markers,sizeof(markers)));
+    assert(cl->tv118Sent == before && cl->tv118Ack == ack);
+    noRequest();
+    puts("TVSR1 PASS: legacy silence, matching ack, ordered markers, unchanged request counts");
+    for (int i = 1; i < 120; ++i) tagged(cl, id++, 1, true);
     tv117ReadDone(&policy, 50);
     tagged(cl, id++, 0, true); // one remaining, no immediate refill
     for (int i = 0; i < 3; ++i) {
