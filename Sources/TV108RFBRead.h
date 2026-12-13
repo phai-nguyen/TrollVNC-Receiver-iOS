@@ -3,6 +3,7 @@
 #define TV108_RFB_READ_H
 
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -25,5 +26,12 @@ typedef struct {
 TV108ReadResult tv108ReadExact(int socket, char **bufferStart, unsigned int *buffered,
                              void *output, size_t length, int idleMs, int limitMs,
                              const atomic_bool *cancelled);
+
+// Called synchronously after a partial recv. Returning false aborts the
+// stream. The absolute deadline and idle timeout span the whole read.
+typedef bool (*TV108Progress)(void *context, const TV108ReadResult *progress);
+TV108ReadResult tv108ReadWatching(int socket, char **bufferStart, unsigned int *buffered,
+                             void *output, size_t length, int idleMs, int limitMs,
+                             const atomic_bool *cancelled, TV108Progress progress, void *context);
 
 #endif

@@ -18,6 +18,13 @@ static int64_t monotonicMs(void) {
 TV108ReadResult tv108ReadExact(int socket, char **bufferStart, unsigned int *buffered,
                              void *output, size_t length, int idleMs, int limitMs,
                              const atomic_bool *cancelled) {
+    return tv108ReadWatching(socket, bufferStart, buffered, output, length,
+                             idleMs, limitMs, cancelled, NULL, NULL);
+}
+
+TV108ReadResult tv108ReadWatching(int socket, char **bufferStart, unsigned int *buffered,
+                             void *output, size_t length, int idleMs, int limitMs,
+                             const atomic_bool *cancelled, TV108Progress progress, void *context) {
     TV108ReadResult result = {.firstMs = -1, .lastMs = -1};
     const int64_t start = monotonicMs();
     const int64_t deadline = start + limitMs;
@@ -59,6 +66,11 @@ TV108ReadResult tv108ReadExact(int socket, char **bufferStart, unsigned int *buf
             result.bytes += (size_t)count;
             result.lastMs = now - start;
             idleDeadline = now + idleMs;
+            if (progress && result.bytes < length && !progress(context, &result)) {
+                result.status = TV108ReadSocketError;
+                result.error = EIO; // The progress callback failed, not recv.
+                break;
+            }
             continue;
         }
         if (!count) {

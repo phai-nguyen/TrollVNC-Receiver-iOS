@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "../Sources/TV118Client.h"
+#include "../Sources/TV120Body.h"
+#include <pthread.h>
 #include <arpa/inet.h>
 #include <rfb/rfbclient.h>
 #include <assert.h>
@@ -109,6 +110,61 @@ static void tagged(rfbClient *cl, uint32_t ack, unsigned count, bool match) {
     noRequest();
 }
 
+// Withhold the final 16 KiB until the actual LibVNCClient request arrives.
+// The reader must not depend on decode completion or issue another refill.
+static uint8_t body[65536];
+static void *finishBody(void *arg) {
+    (void)arg;
+    uint8_t reply[10];
+    const uint8_t want[] = {3,1,0,0,0,0,0,1,0,1};
+    assert(recv(peer, reply, sizeof(reply), MSG_WAITALL) == (ssize_t)sizeof(reply));
+    assert(!memcmp(reply, want, sizeof(reply)));
+    assert(write(peer, body + 49152, 16384) == 16384);
+    return NULL;
+}
+
+static void testTail(rfbClient *cl) {
+    assert(!cl->buffered && !cl->requestedResize);
+    cl->tv118OwnNext = TRUE;
+    cl->tv118Ack = cl->tv118Sent;
+    TV117Request local = {.ready = true, .cooldown = 4};
+    atomic_bool stop = false;
+    TV120Tail tail = {.client = cl, .policy = &local, .cancelled = &stop, .size = sizeof(body)};
+    TV108ReadResult partial = {.bytes = 49151, .lastMs = 24};
+    assert(tv119Prime(cl, &local, 0, tail.size) == TV119Skipped);
+    assert(tv120Progress(&tail, &partial) && !tail.left);
+    partial.bytes++;
+    partial.maxPauseMs = 34;
+    assert(tv120Progress(&tail, &partial) && !tail.left);
+    partial.maxPauseMs = 10;
+    partial.lastMs = 73;
+    assert(tv120Progress(&tail, &partial) && !tail.left);
+    partial.lastMs = 60;
+    tail.flags = 1;
+    assert(tv120Progress(&tail, &partial) && !tail.left);
+    tail.flags = 0;
+    atomic_store(&stop, true);
+    assert(tv120Progress(&tail, &partial) && !tail.left);
+    atomic_store(&stop, false);
+    noRequest();
+    static uint8_t received[sizeof(body)];
+    for (unsigned i = 0; i < sizeof(body); ++i) body[i] = (uint8_t)(i * 13u);
+    assert(write(peer, body, 49152) == 49152);
+    pthread_t sender;
+    assert(!pthread_create(&sender, NULL, finishBody, NULL));
+    TV108ReadResult r = tv120ReadBody(&tail, true, received, 2000, 2500);
+    assert(r.status == TV108ReadComplete && r.bytes == sizeof(body));
+    assert(!pthread_join(sender, NULL));
+    assert(tail.watched && tail.prime == TV119Primed && tail.left == 16384);
+    assert(!memcmp(received, body, sizeof(body)));
+    assert(tv120Progress(&tail, &partial));
+    tv117ReadDone(&local, 70);
+    assert(tv118Complete(cl, &local, false));
+    assert(cl->tv118Sent - cl->tv118Ack == 1);
+    noRequest();
+    puts("TVW2 large frame PASS: blocked tail, slow-read guards, single request, byte exact");
+}
+
 static void testWindow(rfbClient *cl) {
     cl->FinishedFrameBufferUpdate = finished;
     cl->appData.encodingsString = "openh264 tvw2 raw";
@@ -155,6 +211,7 @@ static void testWindow(rfbClient *cl) {
     refresh = decodeError = false;
     policy.ready = true;
     policy.cooldown = 0;
+    testTail(cl);
     tagged(cl, cl->tv118Sent - 3, 1, false); // unmatched, use standard fallback
     update(cl, 1, false, true, 0);
     // No extension offered: never accept an unsolicited private rectangle.
