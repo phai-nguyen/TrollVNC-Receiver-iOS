@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../Sources/TV120Body.h"
+#include "../Sources/TV121Input.h"
 #include <pthread.h>
 #include <arpa/inet.h>
 #include <rfb/rfbclient.h>
@@ -165,6 +166,48 @@ static void testTail(rfbClient *cl) {
     puts("TVW2 large frame PASS: blocked tail, slow-read guards, single request, byte exact");
 }
 
+// Delay even a small body until the same reader sends a complete pointer
+// message via the real LibVNCClient writer. Preserve the request sequence.
+static int inputSignal[2];
+static bool sendWhileReading(void *opaque, bool reading) {
+    assert(reading);
+    tv121Drain(inputSignal);
+    return SendPointerEvent(opaque,0,0,1);
+}
+static void *finishAfterInput(void *unused) {
+    (void)unused;
+    const uint8_t down[] = {5,1,0,0,0,0};
+    uint8_t event[sizeof(down)];
+    assert(recv(peer,event,sizeof(event),MSG_WAITALL) == (ssize_t)sizeof(event));
+    assert(!memcmp(event,down,sizeof(event)));
+    assert(write(peer,"34",2)==2);
+    return NULL;
+}
+static void testInput(rfbClient *cl) {
+    assert(tv121Open(inputSignal));
+    const TV108Wake wake = {inputSignal[0],sendWhileReading,cl};
+    atomic_bool stop=false;
+    TV120Tail tail={.client=cl,.policy=&policy,.cancelled=&stop,.size=4,.wake=&wake};
+    const uint32_t seq=cl->tv118Sent;
+    char received[4];
+    assert(!cl->buffered && write(peer,"12",2)==2);
+    tv121Notify(inputSignal);
+    pthread_t sender;
+    assert(!pthread_create(&sender,NULL,finishAfterInput,NULL));
+    TV108ReadResult r=tv120ReadBody(&tail,false,received,2000,2500);
+    assert(r.status==TV108ReadComplete && !memcmp(received,"1234",4));
+    assert(!pthread_join(sender,NULL));
+    assert(!tail.watched && cl->tv118Sent==seq);
+    assert(SendPointerEvent(cl,0,0,0));
+    uint8_t event[6];
+    const uint8_t up[]={5,0,0,0,0,0};
+    assert(recv(peer,event,sizeof(event),MSG_WAITALL)==(ssize_t)sizeof(event));
+    assert(!memcmp(event,up,sizeof(up)));
+    noRequest();
+    tv121Close(inputSignal);
+    puts("RFB input PASS: pointer before frame tail, release, unchanged request sequence");
+}
+
 static void testWindow(rfbClient *cl) {
     cl->FinishedFrameBufferUpdate = finished;
     cl->appData.encodingsString = "openh264 tvw2 raw";
@@ -212,6 +255,7 @@ static void testWindow(rfbClient *cl) {
     policy.ready = true;
     policy.cooldown = 0;
     testTail(cl);
+    testInput(cl);
     tagged(cl, cl->tv118Sent - 3, 1, false); // unmatched, use standard fallback
     update(cl, 1, false, true, 0);
     // No extension offered: never accept an unsolicited private rectangle.

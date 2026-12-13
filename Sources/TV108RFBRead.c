@@ -25,6 +25,31 @@ TV108ReadResult tv108ReadExact(int socket, char **bufferStart, unsigned int *buf
 TV108ReadResult tv108ReadWatching(int socket, char **bufferStart, unsigned int *buffered,
                              void *output, size_t length, int idleMs, int limitMs,
                              const atomic_bool *cancelled, TV108Progress progress, void *context) {
+    return tv108ReadResponsive(socket,bufferStart,buffered,output,length,idleMs,limitMs,
+                               cancelled,progress,context,NULL);
+}
+
+// Return 1 only for the RFB socket. An input-only wake is not image progress.
+int tv108WaitReadable(int socket, int waitMs, const TV108Wake *wake, bool reading) {
+    struct pollfd fds[2] = {
+        {.fd=socket, .events=POLLIN},
+        {.fd=wake ? wake->fd : -1, .events=POLLIN}
+    };
+    const int n = poll(fds, wake ? 2 : 1, waitMs);
+    if (n <= 0) return n;
+    if (wake && fds[1].revents) {
+        if (!(fds[1].revents & POLLIN) || !wake->flush(wake->context,reading)) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    return fds[0].revents ? 1 : 0;
+}
+
+TV108ReadResult tv108ReadResponsive(int socket, char **bufferStart, unsigned int *buffered,
+                             void *output, size_t length, int idleMs, int limitMs,
+                             const atomic_bool *cancelled, TV108Progress progress, void *context,
+                             const TV108Wake *wake) {
     TV108ReadResult result = {.firstMs = -1, .lastMs = -1};
     const int64_t start = monotonicMs();
     const int64_t deadline = start + limitMs;
@@ -83,8 +108,7 @@ TV108ReadResult tv108ReadWatching(int socket, char **bufferStart, unsigned int *
             int64_t remaining = (idleDeadline < deadline ? idleDeadline : deadline) - now;
             // Wake periodically for local cancellation, even during a silent peer.
             int waitMs = remaining < 100 ? (int)remaining : 100;
-            struct pollfd readable = {.fd = socket, .events = POLLIN};
-            if (poll(&readable, 1, waitMs) >= 0 || errno == EINTR) continue;
+            if (tv108WaitReadable(socket,waitMs,wake,true) >= 0 || errno == EINTR) continue;
             error = errno;
         }
         result.status = TV108ReadSocketError;

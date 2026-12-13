@@ -34,4 +34,17 @@ TV108ReadResult tv108ReadWatching(int socket, char **bufferStart, unsigned int *
                              void *output, size_t length, int idleMs, int limitMs,
                              const atomic_bool *cancelled, TV108Progress progress, void *context);
 
+// Optional local wakeup. The callback runs on the RFB reader, never on
+// the UI thread. It must not read from the RFB socket or restart a timeout.
+typedef struct {
+    int fd;
+    bool (*flush)(void *context, bool reading);
+    void *context;
+} TV108Wake;
+int tv108WaitReadable(int socket, int waitMs, const TV108Wake *wake, bool reading);
+TV108ReadResult tv108ReadResponsive(int socket, char **bufferStart, unsigned int *buffered,
+                             void *output, size_t length, int idleMs, int limitMs,
+                             const atomic_bool *cancelled, TV108Progress progress, void *context,
+                             const TV108Wake *wake);
+
 #endif

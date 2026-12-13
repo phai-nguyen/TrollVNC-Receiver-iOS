@@ -15,6 +15,7 @@ typedef struct {
     int64_t atMs;
     uint64_t writeUs;
     bool watched;
+    const TV108Wake *wake;
 } TV120Tail;
 
 static inline bool tv120Progress(void *context, const TV108ReadResult *r) {
@@ -45,6 +46,6 @@ static inline TV108ReadResult tv120ReadBody(TV120Tail *t, bool matched, void *ou
     t->watched = matched && cl->tv118OwnNext && !cl->requestedResize &&
         cl->tv118Sent == cl->tv118Ack && t->policy->ready &&
         !t->flags && t->size > 48u * 1024u;
-    return tv108ReadWatching(cl->sock, &cl->bufoutptr, &cl->buffered, out, t->size,
-        idleMs, limitMs, t->cancelled, t->watched ? tv120Progress : NULL, t);
+    return tv108ReadResponsive(cl->sock, &cl->bufoutptr, &cl->buffered, out, t->size,
+        idleMs, limitMs, t->cancelled, t->watched ? tv120Progress : NULL, t, t->wake);
 }
