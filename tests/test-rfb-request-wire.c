@@ -2,6 +2,7 @@
 #include "../Sources/TV120Body.h"
 #include "../Sources/TV121Input.h"
 #include "../Sources/TV122Marker.h"
+#include "../Sources/TV124Push.h"
 #include <pthread.h>
 #include <arpa/inet.h>
 #include <rfb/rfbclient.h>
@@ -41,7 +42,12 @@ static rfbBool rectangle(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect) {
         assert(recv(peer, &type, 1, MSG_DONTWAIT | MSG_PEEK) == 1);
         assert(type == rfbFramebufferUpdateRequest);
     }
-    if (cl->tv118Tagged) {
+    if (cl->tv124Tagged) {
+        if (!tv124Accept(cl)) return FALSE;
+        tv122Confirm(cl, true);
+        assert(cl->tv122Confirmed && !cl->tv117NextSent);
+        noRequest();
+    } else if (cl->tv118Tagged) {
         TV118Timing t;
         accepted = tv118Accept(cl, &t);
         tv122Confirm(cl, accepted);
@@ -89,6 +95,12 @@ static void update(rfbClient *cl, int count, bool reset, bool raw, int expectedE
 
 static void finished(rfbClient *cl) {
     if (!cl->tv118OwnNext) return;
+    if (cl->tv124Tagged) {
+        noRequest();
+        assert(tv124Acknowledge(cl,refresh,0x010203u));
+        assert(!tv124Acknowledge(cl,refresh,0x010203u));
+        return;
+    }
     if (!primed) noRequest();
     assert(tv118Complete(cl, &policy, refresh));
     assert(cl->tv118Sent - cl->tv118Ack <= 2);
@@ -290,6 +302,62 @@ static void testWindow(rfbClient *cl) {
     puts("TVW2 wire PASS: opt-in, legacy, 120 updates, header prime, slow reads, refresh, Raw, opt-out");
 }
 
+static rfbBool resizeBuffer(rfbClient *cl) {
+    return cl->width >= 1 && cl->width <= 2 && cl->height == 1;
+}
+
+static void testPush(rfbClient *cl) {
+    cl->appData.encodingsString = "openh264 tvw2 tvsr1 tvp1 raw";
+    cl->canHandleNewFBSize = TRUE;
+    cl->MallocFrameBuffer = resizeBuffer;
+    assert(SetFormatAndEncodings(cl));
+    uint8_t header[sz_rfbSetPixelFormatMsg + sz_rfbSetEncodingsMsg];
+    assert(recv(peer, header, sizeof(header), MSG_WAITALL) == (ssize_t)sizeof(header));
+    unsigned n = header[sizeof(header)-1];
+    uint32_t encs[256];
+    assert(n >= 5 && cl->tv124Offered);
+    assert(recv(peer, encs, n * 4, MSG_WAITALL) == (ssize_t)(n * 4));
+    assert(ntohl(encs[3]) == 0xd4505331u);
+    bool simpleSize = false;
+    for (unsigned i = 0; i < n; ++i) {
+        if (ntohl(encs[i]) == (uint32_t)rfbEncodingNewFBSize) simpleSize = true;
+        assert(ntohl(encs[i]) != (uint32_t)rfbEncodingExtDesktopSize);
+    }
+    assert(simpleSize);
+    noRequest();
+    decodeError = refresh = slowBody = false;
+    const uint32_t start = cl->tv118Sent;
+    uint8_t input[] = {0,0,0,2, 0,0,0,0, 0,1,2,3, 0xd4,0x50,0x53,0x31,
+                       0,0,0,0,0,1,0,1,0,0,0,50, 0,0,0,1,0,0,0,0,'x'};
+    for (unsigned i = 1; i <= 8; ++i) {
+        input[7] = (uint8_t)i;
+        refresh = i == 3;
+        assert(write(peer,input,sizeof(input)) == (ssize_t)sizeof(input));
+        assert(HandleRFBServerMessage(cl) && cl->tv124Active && cl->tv118Sent == start);
+        uint8_t ack[12], expected[] = {215,'P','1',(uint8_t)refresh,0,0,0,(uint8_t)i,0,1,2,3};
+        assert(recv(peer,ack,sizeof(ack),MSG_WAITALL) == (ssize_t)sizeof(ack));
+        assert(!memcmp(ack,expected,sizeof(ack)));
+        noRequest();
+    }
+    uint8_t size[] = {0,0,0,1, 0,0,0,0,0,2,0,1, 0xff,0xff,0xff,0x21};
+    for (int width = 2; width >= 1; --width) {
+        size[9] = (uint8_t)width;
+        assert(write(peer,size,sizeof(size)) == (ssize_t)sizeof(size));
+        assert(HandleRFBServerMessage(cl) && !cl->tv124Active);
+        assert(cl->width == width && cl->updateRect.w == width);
+        uint8_t request[10], expected[] = {3,0,0,0,0,0,0,(uint8_t)width,0,1};
+        assert(recv(peer,request,sizeof(request),MSG_WAITALL) == (ssize_t)sizeof(request));
+        assert(!memcmp(request,expected,sizeof(request)));
+        noRequest();
+    }
+    update(cl,1,false,true,0);
+    cl->tv124Offered = FALSE;
+    assert(write(peer,input,16) == 16);
+    assert(!HandleRFBServerMessage(cl));
+    noRequest();
+    puts("TVP1 RFB PASS: opt-in, delivery ACK, IDR request, one refresh per resize, Raw, opt-out");
+}
+
 int main(void) {
     int pair[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
@@ -313,6 +381,7 @@ int main(void) {
     enabled = true;
     update(cl, 1, false, false, 1);
     testWindow(cl);
+    testPush(cl);
     rfbClientCleanup(cl);
     close(peer);
     puts("RFB legacy wire PASS: one request per update, early, raw, reset, multiple, disabled");

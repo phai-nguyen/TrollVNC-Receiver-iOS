@@ -1,7 +1,7 @@
 --- a/include/rfb/rfbclient.h
 +++ b/include/rfb/rfbclient.h
-@@ -489,6 +489,16 @@
- 
+@@ -489,6 +489,18 @@ typedef struct _rfbClient {
+
          /* flag to indicate wheter updateRect is managed by lib or user */
          rfbBool isUpdateRectManagedByLib;
 +
@@ -12,26 +12,29 @@
 +        /* Private two-request window. Only the socket reader touches these. */
 +        rfbBool tv118Offered, tv118Tagged, tv118OwnNext;
 +        rfbBool tv122Offered, tv122Tagged, tv122Confirmed;
++        rfbBool tv124Offered, tv124Tagged, tv124Active;
++        uint32_t tv124Last;
 +        uint32_t tv118Sent, tv118Ack, tv118ServiceUs;
 +        uint64_t tv118StartUs[2], tv118FinishUs[2], tv118HeaderUs;
  } rfbClient;
- 
+
  /* cursor.c */
 --- a/src/libvncclient/rfbclient.c
 +++ b/src/libvncclient/rfbclient.c
-@@ -1280,6 +1280,8 @@
+@@ -1280,6 +1280,9 @@ SetFormatAndEncodings(rfbClient* client)
    se->type = rfbSetEncodings;
    se->pad = 0;
    se->nEncodings = 0;
 +  client->tv118Offered = FALSE;
++  client->tv124Offered = client->tv124Tagged = client->tv124Active = FALSE;
 +  client->tv122Offered = client->tv122Tagged = client->tv122Confirmed = FALSE;
- 
+
    if (client->appData.encodingsString) {
      const char *encStr = client->appData.encodingsString;
-@@ -1293,7 +1295,17 @@
+@@ -1293,7 +1296,21 @@ SetFormatAndEncodings(rfbClient* client)
  	encStrLen = strlen(encStr);
        }
- 
+
 -      if (strncasecmp(encStr,"raw",encStrLen) == 0) {
 +      if (encStrLen == 8 && strncasecmp(encStr,"openh264",8) == 0) {
 +        encs[se->nEncodings++] = rfbClientSwap32IfLE(50);
@@ -43,14 +46,29 @@
 +                 client->tv118Offered && se->nEncodings == 2) {
 +        encs[se->nEncodings++] = rfbClientSwap32IfLE(0xd4535231u);
 +        client->tv122Offered = TRUE;
++      } else if (encStrLen == 4 && strncasecmp(encStr,"tvp1",4) == 0 &&
++                 client->tv122Offered && se->nEncodings == 3) {
++        encs[se->nEncodings++] = rfbClientSwap32IfLE(0xd4505331u);
++        client->tv124Offered = TRUE;
 +      } else if (strncasecmp(encStr,"raw",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingRaw);
        } else if (strncasecmp(encStr,"copyrect",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingCopyRect);
-@@ -1485,6 +1497,13 @@
+@@ -1424,7 +1441,9 @@ SetFormatAndEncodings(rfbClient* client)
+   /* New Frame Buffer Size */
+   if (se->nEncodings < MAX_ENCODINGS && client->canHandleNewFBSize)
+     encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingNewFBSize);
+-  if (se->nEncodings < MAX_ENCODINGS)
++  /* A single-screen H.264 viewer needs only NewFBSize. ExtDesktopSize
++   * also triggers a size notification on a nonincremental refresh. */
++  if (se->nEncodings < MAX_ENCODINGS && !(client->tv118Offered && client->canHandleNewFBSize))
+     encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingExtDesktopSize);
+
+   /* Last Rect */
+@@ -1485,6 +1504,13 @@ SendIncrementalFramebufferUpdateRequest(rfbClient* client)
  }
- 
- 
+
+
 +static uint64_t tv118TimeUs(void)
 +{
 +  struct timespec ts;
@@ -61,10 +79,10 @@
  /*
   * SendFramebufferUpdateRequest.
   */
-@@ -1508,8 +1527,15 @@
+@@ -1508,8 +1534,15 @@ SendFramebufferUpdateRequest(rfbClient* client, int x, int y, int w, int h, rfbB
    fur.w = rfbClientSwap16IfLE(w);
    fur.h = rfbClientSwap16IfLE(h);
- 
+
 +  const uint64_t startUs = client->tv118Offered ? tv118TimeUs() : 0;
    if (!WriteToRFBServer(client, (char *)&fur, sz_rfbFramebufferUpdateRequestMsg))
      return FALSE;
@@ -74,36 +92,39 @@
 +    client->tv118StartUs[slot] = startUs;
 +    client->tv118FinishUs[slot] = tv118TimeUs();
 +  }
- 
+
    return TRUE;
  }
-@@ -2094,12 +2120,17 @@
+@@ -2094,12 +2127,17 @@ HandleRFBServerMessage(rfbClient* client)
        return FALSE;
- 
+
      msg.fu.nRects = rfbClientSwap16IfLE(msg.fu.nRects);
 +    client->tv117SingleRect = (msg.fu.nRects == 1);
 +    client->tv117NextSent = FALSE;
 +    client->tv118Tagged = client->tv118OwnNext = FALSE;
-+    client->tv122Tagged = FALSE;
- 
++    client->tv122Tagged = client->tv124Tagged = FALSE;
+
      for (i = 0; i < msg.fu.nRects; i++) {
        if (!ReadFromRFBServer(client, (char *)&rect, sz_rfbFramebufferUpdateRectHeader))
  	return FALSE;
- 
+
        rect.encoding = rfbClientSwap32IfLE(rect.encoding);
 +      if (client->tv118Tagged && rect.encoding != 50) return FALSE;
        if (rect.encoding == rfbEncodingLastRect)
  	break;
- 
-@@ -2109,6 +2140,19 @@
+
+@@ -2109,6 +2147,22 @@ HandleRFBServerMessage(rfbClient* client)
        rect.r.h = rfbClientSwap16IfLE(rect.r.h);
- 
+
 
 +      /* TVW2 confirms this server supports the window. The 8 bytes
 +       * preceding the pseudo-encoding are metadata, never pixel geometry. */
-+      if (rect.encoding == 0xd4565732u || rect.encoding == 0xd4535231u) {
-+        if (rect.encoding == 0xd4535231u && !client->tv122Offered) return FALSE;
-+        client->tv122Tagged = rect.encoding == 0xd4535231u;
++      if (rect.encoding == 0xd4565732u || rect.encoding == 0xd4535231u ||
++          rect.encoding == 0xd4505331u) {
++        client->tv124Tagged = rect.encoding == 0xd4505331u;
++        if (client->tv124Tagged && !client->tv124Offered) return FALSE;
++        client->tv122Tagged = rect.encoding == 0xd4535231u || client->tv124Tagged;
++        if (client->tv122Tagged && !client->tv122Offered) return FALSE;
 +        if (!client->tv118Offered || i != 0 || msg.fu.nRects != 2) return FALSE;
 +        client->tv118Ack = ((uint32_t)rect.r.x << 16) | rect.r.y;
 +        client->tv118ServiceUs = ((uint32_t)rect.r.w << 16) | rect.r.h;
@@ -115,15 +136,46 @@
        if (rect.encoding == rfbEncodingXCursor ||
  	  rect.encoding == rfbEncodingRichCursor) {
 
-@@ -2561,7 +2605,10 @@
+@@ -2138,11 +2192,24 @@ HandleRFBServerMessage(rfbClient* client)
+       }
+
+       if (rect.encoding == rfbEncodingNewFBSize) {
+-	if(!ResizeClientBuffer(client, rect.r.w, rect.r.h))
+-	  return FALSE;
+-	SendFramebufferUpdateRequest(client, 0, 0, rect.r.w, rect.r.h, FALSE);
+-	rfbClientLog("Got new framebuffer size: %dx%d\n", rect.r.w, rect.r.h);
+-	continue;
++        if(!ResizeClientBuffer(client, rect.r.w, rect.r.h))
++          return FALSE;
++        if (client->tv118Offered) {
++          /* Retire pre-rotation slots without resetting the TCP request ID.
++           * Send exactly one full refresh. Do not queue an extra incremental. */
++          client->tv124Active = FALSE;
++          client->tv118StartUs[0] = client->tv118StartUs[1] = 0;
++          client->updateRect.x = client->updateRect.y = 0;
++          client->updateRect.w = client->width;
++          client->updateRect.h = client->height;
++          if (!SendFramebufferUpdateRequest(client, 0, 0, rect.r.w, rect.r.h, FALSE))
++            return FALSE;
++          client->tv117NextSent = TRUE;
++        } else {
++          SendFramebufferUpdateRequest(client, 0, 0, rect.r.w, rect.r.h, FALSE);
++        }
++        rfbClientLog("Got new framebuffer size: %dx%d\n", rect.r.w, rect.r.h);
++        continue;
+       }
+
+       if (rect.encoding == rfbEncodingExtDesktopSize) {
+@@ -2561,7 +2628,11 @@ HandleRFBServerMessage(rfbClient* client)
        client->GotFrameBufferUpdate(client, rect.r.x, rect.r.y, rect.r.w, rect.r.h);
      }
- 
+
 -    if (!SendIncrementalFramebufferUpdateRequest(client))
++    if (!client->tv124Tagged) client->tv124Active = FALSE;
 +    /* A completed tagged H.264 body can delegate replenishment to the
 +     * decoder callback. All other updates keep the usual fallback. */
 +    if (!client->tv117NextSent && !client->tv118OwnNext &&
 +        !SendIncrementalFramebufferUpdateRequest(client))
        return FALSE;
- 
+
      if (client->FinishedFrameBufferUpdate)
