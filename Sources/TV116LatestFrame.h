@@ -4,6 +4,20 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// Copy the measurements with the decoded image. A scheduled block may
+// present a later image than the one which originally scheduled it.
+typedef struct {
+    uint64_t frame;
+    uint32_t seq, bytes;
+    double headerGapMs, bodyMs, receiveGapMs, completeAt;
+    double prepareMs, decodeMs, postReadMs;
+} TV126Trace;
+
+static inline bool tv126Sample(TV126Trace t,double submitGapMs,double pendingMs,bool submitted) {
+    return !submitted || t.frame==1 || (t.seq ? t.seq : t.frame)%120==0 ||
+        t.receiveGapMs>=120 || t.decodeMs>=16 || pendingMs>=16 || submitGapMs>=120;
+}
+
 // One retained, already decoded image. Only the caller knows its release
 // function. All slot operations are serialized with the VNCSession lock.
 typedef struct {
@@ -11,6 +25,7 @@ typedef struct {
     int width, height;
     bool reset;
     double readyAt;
+    TV126Trace trace;
 } TV116Frame;
 
 typedef struct {
