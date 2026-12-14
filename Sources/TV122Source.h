@@ -43,6 +43,18 @@ static inline bool tv122Pack(uint32_t token, uint8_t msg[8]) {
     return true;
 }
 
+// Use the same inclusive read thresholds as the exported frame trace.
+typedef struct {
+    uint64_t large, over100, over200, largeOver200;
+} TV123Reads;
+static inline void tv123Read(TV123Reads *counts, uint32_t size, int64_t ms) {
+    const bool large = size > 48u * 1024u;
+    counts->large += large;
+    counts->over100 += ms >= 100;
+    counts->over200 += ms >= 200;
+    counts->largeOver200 += large && ms >= 200;
+}
+
 // Only entire, single-source intervals qualify. Weight rates by elapsed
 // time. Submission to the display layer is not a physical display timestamp.
 typedef struct {
@@ -50,6 +62,7 @@ typedef struct {
     double seconds;
     uint64_t received, decoded, submitted, gaps, slowGaps;
     double maxReadMs, maxVTMs, maxDownWaitMs;
+    TV123Reads reads;
 } TV122Total;
 static inline bool tv122Accumulate(TV122Total totals[3], TVOrigin source, TV122Total row) {
     if ((source != TVDirect && source != TVRemote) || !(row.seconds >= 2.0)) return false;
@@ -61,8 +74,23 @@ static inline bool tv122Accumulate(TV122Total totals[3], TVOrigin source, TV122T
     out->submitted += row.submitted;
     out->gaps += row.gaps;
     out->slowGaps += row.slowGaps;
+    out->reads.large += row.reads.large;
+    out->reads.over100 += row.reads.over100;
+    out->reads.over200 += row.reads.over200;
+    out->reads.largeOver200 += row.reads.largeOver200;
     if (row.maxReadMs > out->maxReadMs) out->maxReadMs = row.maxReadMs;
     if (row.maxVTMs > out->maxVTMs) out->maxVTMs = row.maxVTMs;
     if (row.maxDownWaitMs > out->maxDownWaitMs) out->maxDownWaitMs = row.maxDownWaitMs;
     return true;
+}
+
+// Publish a value copy of one consistent boundary to the UI. A TXT export
+// neither drains counters nor attributes an in-progress mixed interval.
+typedef struct {
+    uint64_t throughFrame;
+    unsigned excluded;
+    TV122Total direct, remote;
+} TV123Snapshot;
+static inline TV123Snapshot tv123Snapshot(const TV122Total totals[3], uint64_t frame, unsigned excluded) {
+    return (TV123Snapshot){frame, excluded, totals[TVDirect], totals[TVRemote]};
 }

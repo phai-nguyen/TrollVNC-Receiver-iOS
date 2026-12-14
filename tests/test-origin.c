@@ -39,6 +39,26 @@ int main(void) {
     assert(totals[TVDirect].submitted/totals[TVDirect].seconds==40);
     assert(totals[TVDirect].slowGaps==2 && totals[TVDirect].maxVTMs==4);
     assert(totals[TVRemote].submitted==100 && totals[TVRemote].samples==1);
+    TV123Reads reads={0};
+    tv123Read(&reads,49152,200);
+    tv123Read(&reads,49153,199);
+    tv123Read(&reads,58590,679);
+    tv123Read(&reads,23,100);
+    tv123Read(&reads,250000,99);
+    assert(reads.large==3 && reads.over100==4 && reads.over200==2 && reads.largeOver200==1);
+    a.seconds=2.3;
+    a.reads=reads;
+    assert(tv122Accumulate(totals,TVDirect,a));
+    const TV123Snapshot first=tv123Snapshot(totals,2156,3);
+    assert(first.throughFrame==2156 && first.excluded==3 && first.direct.samples==3);
+    assert(first.direct.reads.over200==2 && first.remote.reads.over200==0);
+    assert(!tv122Accumulate(totals,TVMixed,a));
+    assert(tv122Accumulate(totals,TVRemote,a));
+    const TV123Snapshot next=tv123Snapshot(totals,2245,4);
+    assert(next.remote.reads.over200==2 && first.remote.reads.over200==0);
+    assert(next.direct.reads.largeOver200==1 && next.remote.reads.largeOver200==1);
+    assert(next.direct.submitted==first.direct.submitted && next.remote.submitted==200);
+    puts("PASS read thresholds, independent snapshots and excluded partial intervals");
     puts("PASS direct, remote, idle, rapid flip, ambiguous windows excluded");
     return 0;
 }
