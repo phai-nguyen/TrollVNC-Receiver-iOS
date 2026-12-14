@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../Sources/TV108RFBRead.h"
 #include "../Sources/TV121Input.h"
+#include "../Sources/TV125Flow.h"
 #include <assert.h>
 #include <errno.h>
 #include <poll.h>
@@ -76,7 +77,29 @@ static void queueTest(void) {
     puts("PASS touch edges, 20000 moves, key boundaries, rapid taps and bounded overflow");
 }
 
+static void checkFlow(void) {
+    TV125Flow f={0};
+    uint64_t body=1000000;
+    uint32_t seq=UINT32_MAX-2u;
+    TV125Age a=tv125Observe(&f,seq,1112,626,body-3000,body,body+5000);
+    assert(!a.gap && a.previous[0]==-1);
+    const unsigned gaps[]={119999,120000,199999,200000,299999,300000,644000};
+    for (unsigned i=0;i<sizeof(gaps)/sizeof(gaps[0]);++i) {
+        body+=gaps[i];
+        a=tv125Observe(&f,++seq,1112,626,body-3000,body,body+5000);
+        assert(a.gap==gaps[i] && a.previous[0]==(int64_t)gaps[i]-8000);
+    }
+    assert(a.previous[3]==644000+300000+299999+200000-8000);
+    assert(f.frames==8 && f.maxGap==644000 && f.shortGaps==2 && f.longGaps==4 && f.severeGaps==2);
+    a=tv125Observe(&f,++seq,628,1116,body,body+1000000,body+1004000);
+    assert(f.frames==1 && !a.gap && !f.shortGaps && !f.longGaps && a.previous[0]==-1);
+    a=tv125Observe(&f,seq+2,628,1116,body+2000000,body+2000010,body+2000012);
+    assert(f.frames==1 && !f.maxGap && !a.gap && a.previous[0]==-1);
+    puts("PASS TVP1 feedback history, 120/200/300 ms buckets, rotation, wrap, sequence reset");
+}
+
 int main(void) {
+    checkFlow();
     Pair p={0};
     int sockets[2];
     assert(socketpair(AF_UNIX,SOCK_STREAM,0,sockets)==0);

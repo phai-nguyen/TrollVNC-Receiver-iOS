@@ -1,6 +1,9 @@
+#include <stddef.h>
 #include <stdint.h>
 #include <errno.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <UIKit/UIKit.h>
 #import <rfb/rfbclient.h>
@@ -18,6 +21,7 @@
 #import "TV121Input.h"
 #import "TV122Marker.h"
 #import "TV124Push.h"
+#import "TV125Flow.h"
 
 @class VNCSession;
 static char sessionTag;
@@ -41,6 +45,7 @@ enum { TVGapOverflowMs = 251 };
     BOOL _advanceEnabled, _refreshWriteFailed, _pushEnabled;
     CFTimeInterval _pushHeaderAt;
     uint64_t _pushFrames;
+    TV125Flow _flow;
     unsigned _resizeCount;
     unsigned _earlyRequests, _refreshRequests, _slowReadChunks;
     unsigned _taggedTotal, _twoPendingTotal, _singleTargetTotal, _unmatchedTotal, _primedTotal, _tailEligibleTotal, _tailPrimedTotal;
@@ -109,7 +114,7 @@ static bool tv122SetDirect(VNCSession *s, rfbClient *cl, bool direct, const char
         return false;
     }
     s->_sourceToken = token;
-    s.log([NSString stringWithFormat:@"v0.3.24 %@ phase=source frame=%llu request=%u run=%u source=%s evidence=manual event=%s reason=%s peerMarker=%d waitMs=%.2f | %@",
+    s.log([NSString stringWithFormat:@"v0.3.25 %@ phase=source frame=%llu request=%u run=%u source=%s evidence=manual event=%s reason=%s peerMarker=%d waitMs=%.2f | %@",
         s.useH264 ? @"RFB50" : @"RFB", (unsigned long long)s->_h264FramesReceived,
         cl->tv118Sent, token >> 1, direct ? "A11_DIRECT" : "UNMARKED", direct ? "begin" : "end",
         reason, (int)(cl->tv122Offered && cl->tv122Confirmed), waitMs,
@@ -121,10 +126,10 @@ static NSString *tv123Summary(TVOrigin origin, TV122Total t, uint64_t frame, BOO
     NSString *title = [NSString stringWithUTF8String:tvSourceTitle(origin)];
     const char *scope = live ? "running" : "final";
     if (!t.samples) {
-        return [NSString stringWithFormat:@"v0.3.24 RFB50 phase=sourceSummary source=%s samples=0 scope=%s throughFrame=%llu | %@ · Chưa đủ mẫu",
+        return [NSString stringWithFormat:@"v0.3.25 RFB50 phase=sourceSummary source=%s samples=0 scope=%s throughFrame=%llu | %@ · Chưa đủ mẫu",
             tvSourceName(origin), scope, (unsigned long long)frame, title];
     }
-    return [NSString stringWithFormat:@"v0.3.24 RFB50 phase=sourceSummary source=%s samples=%u seconds=%.3f receiveFPS=%.1f decodeFPS=%.1f submitFPS=%.1f submitGapsOver33Ms=%llu submitGapSamples=%llu maxReadMs=%.1f maxVTDecodeMs=%.2f maxDownWaitMs=%.2f scope=%s throughFrame=%llu submitted=%llu largeFrames=%llu readGe100=%llu readGe200=%llu largeReadGe200=%llu | %@ · %.1f FPS đưa lên lớp hiển thị",
+    return [NSString stringWithFormat:@"v0.3.25 RFB50 phase=sourceSummary source=%s samples=%u seconds=%.3f receiveFPS=%.1f decodeFPS=%.1f submitFPS=%.1f submitGapsOver33Ms=%llu submitGapSamples=%llu maxReadMs=%.1f maxVTDecodeMs=%.2f maxDownWaitMs=%.2f scope=%s throughFrame=%llu submitted=%llu largeFrames=%llu readGe100=%llu readGe200=%llu largeReadGe200=%llu | %@ · %.1f FPS đưa lên lớp hiển thị",
         tvSourceName(origin), t.samples, t.seconds, t.received/t.seconds, t.decoded/t.seconds,
         t.submitted/t.seconds, (unsigned long long)t.slowGaps, (unsigned long long)t.gaps,
         t.maxReadMs, t.maxVTMs, t.maxDownWaitMs, scope, (unsigned long long)frame,
@@ -183,7 +188,7 @@ static bool tv121Flush(void *context, bool reading) {
             s->_maxDownWaitMs = MAX(s->_maxDownWaitMs,waitMs);
         }
         if (s->_heldRemote != e.pressed) {
-            s.log([NSString stringWithFormat:@"v0.3.24 %@ phase=gesture source=A14_REMOTE event=%s gesture=%u frame=%llu waitMs=%.2f writeMs=%.2f inputSpanMs=%.3f sendSpanMs=%.3f | A14 điều khiển",
+            s.log([NSString stringWithFormat:@"v0.3.25 %@ phase=gesture source=A14_REMOTE event=%s gesture=%u frame=%llu waitMs=%.2f writeMs=%.2f inputSpanMs=%.3f sendSpanMs=%.3f | A14 điều khiển",
                 s.useH264 ? @"RFB50" : @"RFB", e.pressed ? "down" : "up", s->_downs,
                 (unsigned long long)s->_h264FramesReceived, waitMs, writeMs,
                 e.pressed ? 0.0 : (e.at - s->_downAt) * 1000.0,
@@ -201,7 +206,7 @@ static void tv121ReportInput(VNCSession *s) {
         merged = s->_input.merged;
         overflows = s->_input.overflows;
     }
-    s.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=input frame=%llu wake=%d pointerTotal=%u downTotal=%u pointerSample=%u waitOver16Total=%u midReadTotal=%u mergedTotal=%u overflowTotal=%u maxWaitMs=%.2f maxDownWaitMs=%.2f maxWriteMs=%.2f source=%s run=%u | %@",
+    s.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=input frame=%llu wake=%d pointerTotal=%u downTotal=%u pointerSample=%u waitOver16Total=%u midReadTotal=%u mergedTotal=%u overflowTotal=%u maxWaitMs=%.2f maxDownWaitMs=%.2f maxWriteMs=%.2f source=%s run=%u | %@",
         (unsigned long long)s->_h264FramesReceived, (int)(s->_inputSignal[0] >= 0),
         s->_pointerEvents, s->_downs, s->_pointerEvents - s->_samplePointers, s->_slowPointers,
         s->_midReadPointers, merged, overflows, s->_maxInputWaitMs, s->_maxDownWaitMs, s->_maxPointerWriteMs,
@@ -226,14 +231,29 @@ static void clearLatest(VNCSession *s) {
     if (stale) CVPixelBufferRelease(stale);
 }
 
+static void tv125Report(VNCSession *s, const char *reason) {
+    TV125Flow f = s->_flow;
+    if (!f.frames) return;
+    s.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=flowSummary reason=%s size=%ux%u seq=%u frames=%llu seconds=%.3f gap120to199=%llu gapGe200=%llu gapGe300=%llu maxGapMs=%.2f",
+        reason,f.w,f.h,f.lastSeq,(unsigned long long)f.frames,(f.last-f.first)/1000000.0,
+        (unsigned long long)f.shortGaps,(unsigned long long)f.longGaps,
+        (unsigned long long)f.severeGaps,f.maxGap/1000.0]);
+}
+
+static void tv125End(VNCSession *s, const char *reason) {
+    tv125Report(s,reason);
+    s->_flow=(TV125Flow){0};
+}
+
 static rfbBool allocFB(rfbClient *cl) {
     VNCSession *s=owner(cl);
     if (!s || cl->width<1 || cl->height<1 || cl->width>4096 || cl->height>4096) return FALSE;
     size_t count=(size_t)cl->width*cl->height*4;
     uint8_t *p=calloc(1,count); if(!p) return FALSE;
     if (s->_pixels && s.useH264) {
+        tv125End(s,"resize");
         ++s->_resizeCount;
-        s.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=resize count=%u frame=%llu size=%dx%d",
+        s.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=resize count=%u frame=%llu size=%dx%d",
             s->_resizeCount, (unsigned long long)s->_h264FramesReceived, cl->width, cl->height]);
     }
     free(s->_pixels); s->_pixels=p; cl->frameBuffer=p;
@@ -252,7 +272,7 @@ static rfbBool h264ReadFailure(VNCSession *session, NSString *phase, NSString *r
         session->_failurePhase = phase;
         session->_h264FailureReason = reason;
         session->_h264FailureError = read.error;
-        session.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
+        session.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=%@ reason=%@ frame=%llu expected=%zu received=%zu firstMs=%lld lastMs=%lld elapsedMs=%lld errno=%d",
             phase, reason, (unsigned long long)(session->_h264FramesReceived + 1), expected, read.bytes,
             (long long)read.firstMs, (long long)read.lastMs, (long long)read.elapsedMs, read.error]);
     }
@@ -280,7 +300,7 @@ static void reportVideoRate(VNCSession *session) {
         session->_sampleStarted = now;
         session->_sampleReceived = session->_h264FramesReceived;
         session->_sampleDecoded = session->_videoFrames;
-        session.log([NSString stringWithFormat:@"v0.3.24 RFB50 encoding=50 submitGapOverflowMs=251 hardwareActive=%ld earlyEnabled=%d",
+        session.log([NSString stringWithFormat:@"v0.3.25 RFB50 encoding=50 submitGapOverflowMs=251 hardwareActive=%ld earlyEnabled=%d",
             (long)session.decoder.hardwareActive, (int)session->_advanceEnabled]);
     } else if (now - session->_sampleStarted >= 2.0) {
         unsigned submitted, dropped, replaced, discarded, failed, gapsOver33, submitGapSamples, submitGapP95 = 0;
@@ -321,7 +341,8 @@ static void reportVideoRate(VNCSession *session) {
         };
         if (!tv122Accumulate(session->_sourceTotals,origin,interval)) ++session->_excludedSamples;
         tv121ReportInput(session);
-        session.log([NSString stringWithFormat:@"v0.3.24 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld longestReceiveGapMs=%.0f maxPostReadMs=%.1f maxDecodeWorkMs=%.1f submitGapP95Ms=%u submitGapSamples=%u receiveFPS=%.1f submitGapsOver33Ms=%u source=%s run=%u seconds=%.3f",
+        tv125Report(session,"running");
+        session.log([NSString stringWithFormat:@"v0.3.25 RFB50 frame=%llu decodeFPS=%.1f submitFPS=%.1f renderDrops=%u longestDecodeGapMs=%.0f longestReadMs=%lld longestReceiveGapMs=%.0f maxPostReadMs=%.1f maxDecodeWorkMs=%.1f submitGapP95Ms=%u submitGapSamples=%u receiveFPS=%.1f submitGapsOver33Ms=%u source=%s run=%u seconds=%.3f",
             (unsigned long long)session->_h264FramesReceived,
             (session->_videoFrames - session->_sampleDecoded) / elapsed,
             (submitted - session->_sampleSubmitted) / elapsed, dropped - session->_sampleDrops,
@@ -330,16 +351,16 @@ static void reportVideoRate(VNCSession *session) {
             session->_longestDecodeWork * 1000.0, submitGapP95, submitGapSamples,
             (session->_h264FramesReceived - session->_sampleReceived) / elapsed, gapsOver33,
             tvSourceName(origin), session->_sourceToken >> 1, elapsed]);
-        session.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=timing frame=%llu maxPrepareMs=%.2f maxVTDecodeMs=%.2f maxUIQueueMs=%.2f maxPendingAgeMs=%.2f replacedTotal=%u discardedTotal=%u submitFailuresTotal=%u readsOver16Ms=%u slowReadFrame=%llu slowReadBytes=%u",
+        session.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=timing frame=%llu maxPrepareMs=%.2f maxVTDecodeMs=%.2f maxUIQueueMs=%.2f maxPendingAgeMs=%.2f replacedTotal=%u discardedTotal=%u submitFailuresTotal=%u readsOver16Ms=%u slowReadFrame=%llu slowReadBytes=%u",
             (unsigned long long)session->_h264FramesReceived, session->_maxPrepareMs,
             session->_maxVTDecodeMs, maxUIQueueMs, maxPendingAgeMs, replaced, discarded, failed,
             session->_readsOver16, (unsigned long long)session->_slowReadFrame, session->_slowReadBytes]);
         session->_sampleReceived = session->_h264FramesReceived;
-        session.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=request frame=%llu earlyTotal=%u refreshTotal=%u maxEarlyWriteMs=%.2f maxBodyToHeaderMs=%.2f slowReadFrame=%llu slowReadChunks=%u slowReadPauseMs=%lld",
+        session.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=request frame=%llu earlyTotal=%u refreshTotal=%u maxEarlyWriteMs=%.2f maxBodyToHeaderMs=%.2f slowReadFrame=%llu slowReadChunks=%u slowReadPauseMs=%lld",
             (unsigned long long)session->_h264FramesReceived, session->_earlyRequests, session->_refreshRequests,
             session->_longestEarlyWrite * 1000.0, session->_longestHeaderGap * 1000.0,
             (unsigned long long)session->_slowReadFrame, session->_slowReadChunks, (long long)session->_slowReadPauseMs]);
-        session.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=windowStats frame=%llu windowTotal=%u twoPendingTotal=%u singleTargetTotal=%u unmatchedTotal=%u maxRequestWriteMs=%.2f maxOutsideMs=%.2f outsideFrame=%llu outsideRequest=%u primedTotal=%u tailEligibleTotal=%u tailPrimedTotal=%u",
+        session.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=windowStats frame=%llu windowTotal=%u twoPendingTotal=%u singleTargetTotal=%u unmatchedTotal=%u maxRequestWriteMs=%.2f maxOutsideMs=%.2f outsideFrame=%llu outsideRequest=%u primedTotal=%u tailEligibleTotal=%u tailPrimedTotal=%u",
             (unsigned long long)session->_h264FramesReceived, session->_taggedTotal, session->_twoPendingTotal,
             session->_singleTargetTotal, session->_unmatchedTotal, session->_maxRequestWriteMs,
             session->_maxOutsideMs, (unsigned long long)session->_outsideFrame, session->_outsideRequest, session->_primedTotal, session->_tailEligibleTotal, session->_tailPrimedTotal]);
@@ -365,7 +386,50 @@ static void reportVideoRate(VNCSession *session) {
     }
 }
 
-static void decodePendingH264(VNCSession *session, int width, int height) {
+// Keep TVP1 ordered on the reader thread. Release a successfully decoded
+// picture before reporting statistics, acquiring the UI lock or presenting it.
+// Failures still use the original, rate-limited IDR request in finishFrame.
+static bool tv125Feedback(VNCSession *s, rfbClient *cl, bool refresh) {
+    const CFTimeInterval start = CACurrentMediaTime();
+    const double us = (start - s->_pushHeaderAt)*1000000.0;
+    const uint32_t hold = us >= UINT32_MAX ? UINT32_MAX : (us > 0 ? (uint32_t)us : 0);
+    if (!tv124Acknowledge(cl,refresh,hold)) {
+        s->_failurePhase = @"push-ack-write";
+        s->_refreshWriteFailed = YES;
+        return false;
+    }
+    const CFTimeInterval done = CACurrentMediaTime();
+    const double ackMs = (done-start)*1000.0;
+    TV125Age a = tv125Observe(&s->_flow,cl->tv124Last,cl->width,cl->height,
+        (uint64_t)(s->_pushHeaderAt*1000000.0),(uint64_t)(s->_lastH264Read*1000000.0),
+        (uint64_t)(done*1000000.0));
+    if (s->_flow.frames==1 || cl->tv124Last%120==0 || ackMs>16 || hold>33000 || refresh || a.gap>=120000) {
+        s.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=pushAck seq=%u holdUs=%u writeMs=%.2f refresh=%d bodyToAckMs=%.2f gapMs=%.2f",
+            cl->tv124Last,hold,ackMs,(int)refresh,(start-s->_lastH264Read)*1000.0,a.gap/1000.0]);
+    }
+    if (s->_flow.frames==1 || cl->tv124Last%120==0 || a.gap>=120000 || ackMs>16) {
+        int queued=-1, rtt=-1, noDelay=-1;
+        long long retransmitted=-1;
+#if defined(TCP_CONNECTION_INFO)
+        struct tcp_connection_info info = {0};
+        socklen_t len=sizeof(info);
+        if (getsockopt(cl->sock,IPPROTO_TCP,TCP_CONNECTION_INFO,&info,&len)==0 &&
+            len >= offsetof(struct tcp_connection_info,tcpi_txretransmitbytes)+sizeof(info.tcpi_txretransmitbytes)) {
+            queued=(int)info.tcpi_snd_sbbytes;
+            rtt=(int)info.tcpi_rttcur;
+            retransmitted=(long long)info.tcpi_txretransmitbytes;
+        }
+#endif
+        socklen_t n=sizeof(noDelay);
+        if (getsockopt(cl->sock,IPPROTO_TCP,TCP_NODELAY,&noDelay,&n)!=0) noDelay=-1;
+        s.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=returnPath seq=%u prev1Us=%lld prev2Us=%lld prev3Us=%lld prev4Us=%lld afterAckQueueBytes=%d rttMs=%d retransmitBytesTotal=%lld noDelay=%d",
+            cl->tv124Last,(long long)a.previous[0],(long long)a.previous[1],
+            (long long)a.previous[2],(long long)a.previous[3],queued,rtt,retransmitted,noDelay]);
+    }
+    return true;
+}
+
+static void decodePendingH264(VNCSession *session, int width, int height, rfbClient *feedback) {
     NSData *payload = session->_pendingH264;
     uint32_t flags = session->_pendingH264Flags;
     session->_pendingH264 = nil;
@@ -380,8 +444,12 @@ static void decodePendingH264(VNCSession *session, int width, int height) {
     if (!pixel) {
         if (flags & 3) clearLatest(session);
         if (++session->_decodeDrops == 1 || session->_decodeDrops % 60 == 0)
-            session.log(@"v0.3.24 RFB50 đang chờ khung khóa sau lỗi giải mã");
+            session.log(@"v0.3.25 RFB50 đang chờ khung khóa sau lỗi giải mã");
         [session.decoder reset];
+        return;
+    }
+    if (feedback && (atomic_load(&session->_cancel) || !tv125Feedback(session,feedback,false))) {
+        CVPixelBufferRelease(pixel);
         return;
     }
     session->_displayingH264 = YES;
@@ -454,7 +522,7 @@ static void tv119VideoClass(VNCSession *s, rfbClient *cl, BOOL video) {
         socklen_t length = sizeof(s->_oldService);
         s->_videoClassSet = getsockopt(cl->sock, SOL_SOCKET, SO_NET_SERVICE_TYPE, &s->_oldService, &length) == 0 &&
             length == sizeof(int) && setsockopt(cl->sock, SOL_SOCKET, SO_NET_SERVICE_TYPE, &type, sizeof(type)) == 0;
-        s.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=transport videoClass=%d", (int)s->_videoClassSet]);
+        s.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=transport videoClass=%d", (int)s->_videoClassSet]);
     } else if (!video) {
         s->_videoClassTried = NO;
         if (s->_videoClassSet && setsockopt(cl->sock, SOL_SOCKET, SO_NET_SERVICE_TYPE, &s->_oldService, sizeof(int)) == 0)
@@ -480,7 +548,7 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
     // Preserve decode order if an update contains more than one H.264 rectangle.
     if (session->_pendingH264) {
         session->_inlineDecodes++;
-        decodePendingH264(session, cl->width, cl->height);
+        decodePendingH264(session, cl->width, cl->height, NULL);
     }
     uint8_t header[8];
     const int idleTimeoutMs = 8000, frameDeadlineMs = 15000;
@@ -535,7 +603,7 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
             session->_failurePhase = @"source-write";
             return FALSE;
         }
-        session.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=sourceSync peerMarker=1 active=%u run=%u | Server hỗ trợ mốc đo A11",
+        session.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=sourceSync peerMarker=1 active=%u run=%u | Server hỗ trợ mốc đo A11",
             session->_sourceToken & 1u,session->_sourceToken >> 1]);
     }
     TV119Prime prime = TV119Skipped;
@@ -590,7 +658,7 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
         session->_longestReadMs = readMs;
     }
     if (frame == 1 || frame % 120 == 0 || size >= 65536 || (flags & 3)) {
-        session.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
+        session.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=received frame=%llu received=%zu reset=%d headerMs=%lld firstMs=%lld lastMs=%lld",
             (unsigned long long)frame, read.bytes, (flags & 3) != 0, (long long)headerRead.elapsedMs,
             (long long)read.firstMs, (long long)read.lastMs]);
     }
@@ -598,7 +666,7 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
         ++session->_pushFrames;
         if (session->_pushFrames == 1 || cl->tv124Last % 120 == 0 || headerGapMs >= 80 ||
             readMs > 33 || (flags & 3))
-            session.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=push frame=%llu seq=%u serverMs=%.2f headerGapMs=%.2f readMs=%lld pauseMs=%lld payload=%u reset=%d",
+            session.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=push frame=%llu seq=%u serverMs=%.2f headerGapMs=%.2f readMs=%lld pauseMs=%lld payload=%u reset=%d",
                 (unsigned long long)frame, cl->tv124Last, cl->tv118ServiceUs / 1000.0,
                 headerGapMs, (long long)readMs, (long long)read.maxPauseMs, size, (int)(flags & 3)]);
     } else if (tagged) {
@@ -612,7 +680,7 @@ static rfbBool openH264Rect(rfbClient *cl, rfbFramebufferUpdateRectHeader *rect)
                 session->_outsideRequest = cl->tv118Ack;
             }
             if (session->_taggedTotal == 1 || frame % 120 == 0 || headerGapMs >= 80 || readMs > 33 || tail.left) {
-                session.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=window frame=%llu request=%u remaining=%u primed=%d payload=%u requestWriteMs=%.2f requestToHeaderMs=%.2f serverMs=%.2f outsideMs=%.2f headerGapMs=%.2f readMs=%lld tailBytes=%u tailAtMs=%lld tailWriteUs=%llu pauseMs=%lld",
+                session.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=window frame=%llu request=%u remaining=%u primed=%d payload=%u requestWriteMs=%.2f requestToHeaderMs=%.2f serverMs=%.2f outsideMs=%.2f headerGapMs=%.2f readMs=%lld tailBytes=%u tailAtMs=%lld tailWriteUs=%llu pauseMs=%lld",
                     (unsigned long long)frame, cl->tv118Ack, remaining, (int)(prime == TV119Primed), size,
                     timing.sendMs, timing.toHeaderMs, timing.serverMs, timing.outsideMs, headerGapMs, (long long)readMs, tail.left, (long long)tail.atMs,
                     (unsigned long long)tail.writeUs, (long long)read.maxPauseMs]);
@@ -646,22 +714,11 @@ static void finishFrame(rfbClient *cl) {
             // A second request already in flight overlaps the current decode.
             const BOOL window = cl->tv118OwnNext;
             if (!cl->tv124Tagged && (!window || cl->tv118Sent != cl->tv118Ack)) s->_requestBeforeDecode++;
-            decodePendingH264(s, cl->width, cl->height);
-            if (atomic_load(&s->_cancel)) return;
+            decodePendingH264(s, cl->width, cl->height, cl->tv124Tagged ? cl : NULL);
+            if (atomic_load(&s->_cancel) || s->_refreshWriteFailed) return;
             const bool refresh = !cl->requestedResize && tv117RefreshDue(&s->_requests, CACurrentMediaTime());
             if (cl->tv124Tagged) {
-                const double us = (CACurrentMediaTime() - s->_pushHeaderAt) * 1000000.0;
-                const uint32_t hold = us >= UINT32_MAX ? UINT32_MAX : (us > 0 ? (uint32_t)us : 0);
-                const CFTimeInterval start = CACurrentMediaTime();
-                if (!tv124Acknowledge(cl, refresh, hold)) {
-                    s->_failurePhase = @"push-ack-write";
-                    s->_refreshWriteFailed = YES;
-                    return;
-                }
-                const double ackMs = (CACurrentMediaTime() - start) * 1000.0;
-                if (s->_pushFrames == 1 || cl->tv124Last % 120 == 0 || ackMs > 16 || hold > 33000 || refresh)
-                    s.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=pushAck seq=%u holdUs=%u writeMs=%.2f refresh=%d",
-                        cl->tv124Last, hold, ackMs, (int)refresh]);
+                if (cl->tv118OwnNext && !tv125Feedback(s,cl,refresh)) return;
             } else if (window) {
                 if (!tv118Complete(cl, &s->_requests, refresh)) {
                     s->_failurePhase = @"window-request-write";
@@ -676,18 +733,19 @@ static void finishFrame(rfbClient *cl) {
             }
             if (refresh) {
                 s->_refreshRequests++;
-                s.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=refresh frame=%llu total=%u",
+                s.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=refresh frame=%llu total=%u",
                     (unsigned long long)s->_h264FramesReceived, s->_refreshRequests]);
             }
         }
         BOOL pixels = s->_rawRect && !s->_videoRect;
         s->_videoRect = s->_rawRect = NO;
         if (!pixels) return;
+        tv125End(s,"raw");
         tv119VideoClass(s, cl, NO);
         s->_requests = (TV117Request){0};
         s->_lastH264Read = 0;
         if (s->_displayingH264) {
-            s.log(@"v0.3.24 RFB50 fallback=image-rfb");
+            s.log(@"v0.3.25 RFB50 fallback=image-rfb");
             clearLatest(s);
             s->_displayingH264 = NO;
             [s.decoder reset];
@@ -807,24 +865,25 @@ static void finishFrame(rfbClient *cl) {
             if(ok)SendPointerEvent(cl,0,0,0);
             clearLatest(self);
             if (self->_sourceToken & 1u) {
-                self.log([NSString stringWithFormat:@"v0.3.24 RFB phase=source event=end source=UNMARKED run=%u frame=%llu reason=disconnect | Kết thúc đo A11",self->_sourceToken>>1,(unsigned long long)self->_h264FramesReceived]);
+                self.log([NSString stringWithFormat:@"v0.3.25 RFB phase=source event=end source=UNMARKED run=%u frame=%llu reason=disconnect | Kết thúc đo A11",self->_sourceToken>>1,(unsigned long long)self->_h264FramesReceived]);
             }
             if (self.useH264) {
                 tv121ReportInput(self);
-                self.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=pushSummary offered=%d pushed=%llu total=%llu resizes=%u",
+                tv125End(self,"close");
+                self.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=pushSummary offered=%d pushed=%llu total=%llu resizes=%u",
                     (int)self->_pushEnabled, (unsigned long long)self->_pushFrames,
                     (unsigned long long)self->_h264FramesReceived, self->_resizeCount]);
                 dispatch_async(dispatch_get_main_queue(), ^{ self->_exportSnapshot = (TV123Snapshot){0}; });
                 self.log(tv123Summary(TVDirect,self->_sourceTotals[TVDirect],self->_sampleReceived,NO));
                 self.log(tv123Summary(TVRemote,self->_sourceTotals[TVRemote],self->_sampleReceived,NO));
-                self.log([NSString stringWithFormat:@"v0.3.24 RFB50 phase=sourceExcluded samples=%u | Bỏ qua khoảng đổi lượt, xen kẽ hoặc chưa rõ nguồn",self->_excludedSamples]);
+                self.log([NSString stringWithFormat:@"v0.3.25 RFB50 phase=sourceExcluded samples=%u | Bỏ qua khoảng đổi lượt, xen kẽ hoặc chưa rõ nguồn",self->_excludedSamples]);
             }
             @synchronized (self) { self->_input.count = 0; }
             // Wait for any already-running UI submission by ordering the final
             // counters after it on the main queue, without blocking the reader.
             BOOL userStop = atomic_load(&self->_cancel);
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.log([NSString stringWithFormat:@"v0.3.24 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u requestBeforeDecode=%u inlineDecodes=%u replacedTotal=%u discardedTotal=%u submitFailuresTotal=%u earlyTotal=%u refreshTotal=%u windowTotal=%u twoPendingTotal=%u unmatchedTotal=%u primedTotal=%u tailEligibleTotal=%u tailPrimedTotal=%u",
+                self.log([NSString stringWithFormat:@"v0.3.25 RFB ended mode=%@ phase=%@ reason=%@ errno=%d received=%llu decoded=%u submitted=%u decodeDrops=%u renderDrops=%u pointer=%u key=%u requestBeforeDecode=%u inlineDecodes=%u replacedTotal=%u discardedTotal=%u submitFailuresTotal=%u earlyTotal=%u refreshTotal=%u windowTotal=%u twoPendingTotal=%u unmatchedTotal=%u primedTotal=%u tailEligibleTotal=%u tailPrimedTotal=%u",
                     self.useH264 ? @"H264" : @"RFB", userStop ? @"user-stop" : (self->_failurePhase ?: @"unknown"),
                     self->_h264FailureReason ?: @"-", ok ? 0 : terminalError, (unsigned long long)self->_h264FramesReceived,
                     self->_videoFrames, self->_submitted, self->_decodeDrops, self->_presentationDrops,
@@ -969,7 +1028,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     self.viewControllers=@[_connection,_viewer,_logVC,_settingsVC];
     self.delegate = self;
     [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
-    [self addLog:@"Receiver v0.3.24 · RFB native · LAN"];
+    [self addLog:@"Receiver v0.3.25 · RFB native · LAN"];
 }
 - (UIViewController *)page:(NSString *)title icon:(NSString *)icon{
     UIViewController*v=[UIViewController new];v.title=title;v.view.backgroundColor=UIColor.systemBackgroundColor;v.tabBarItem=[[UITabBarItem alloc]initWithTitle:title image:[UIImage systemImageNamed:icon] selectedImage:nil];return v;
@@ -1003,7 +1062,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     h264Row.distribution = UIStackViewDistributionEqualSpacing;
     _h264Switch.accessibilityLabel = @"H.264 qua RFB";
     UILabel *note=label(@"Chỉ dùng trên Wi-Fi nội bộ tin cậy. RFB cổ điển không mã hóa luồng hình ảnh. Mật khẩu không được lưu.",13,NO);note.textColor=UIColor.secondaryLabelColor;
-    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.24 · Native RFB",12,NO)],13) in:_connection];
+    [self scroll:stack(@[label(@"TrollVNC Receiver",30,YES),h264Row,reconnect,_connectionState,label(@"Địa chỉ IP",14,YES),_hostField,label(@"Cổng TCP",14,YES),_portField,label(@"Mật khẩu",14,YES),_passwordField,_connectButton,note,label(@"v0.3.25 · Native RFB",12,NO)],13) in:_connection];
 }
 - (UIButton *)measurementButton {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1093,7 +1152,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
     push.alignment = UIStackViewAlignmentCenter;
     push.distribution = UIStackViewDistributionEqualSpacing;
     push.spacing = 12;
-    UILabel *hint = label(@"Bật cả hai công tắc để thử gửi liên tục với Server V10.21 ở 60 FPS, giảm trễ và một máy xem. Tối đa 3 khung chờ xác nhận. Tắt gửi liên tục để so sánh với cách xin khung sớm. Máy chủ cũ tự dùng chế độ tương thích. Ngắt kết nối trước khi đổi.",14,NO);
+    UILabel *hint = label(@"Bật cả hai công tắc và chọn 60 FPS, giảm trễ trên Server. V10.22 cho phép thêm một khung khi đã chờ 3 xác nhận và hàng đợi gửi TCP trống. Tắt gửi liên tục để so sánh. Máy chủ cũ tự dùng chế độ tương thích. Ngắt kết nối trước khi đổi.",14,NO);
     hint.textColor = UIColor.secondaryLabelColor;
     UILabel *measureHint = label(@"Nhấn Đo A11 trên màn hình Điều khiển trước khi vuốt trực tiếp trên A11. Chạm lại vào hình trên A14 để tự kết thúc lượt đo. Khi dùng H.264 với yêu cầu sớm và Server V10.19 hỗ trợ, hai máy cùng ghi mốc. Ngắt kết nối rồi xuất nhật ký để xem tổng kết.",14,NO);
     measureHint.textColor = UIColor.secondaryLabelColor;
@@ -1327,7 +1386,7 @@ static BOOL tv104ShowPixel(AVSampleBufferDisplayLayer *layer, CVPixelBufferRef p
         const TV123Snapshot saved = _session->_exportSnapshot;
         if (saved.throughFrame) {
             NSString *clock = [_logClock stringFromDate:NSDate.date];
-            [rows addObject:[NSString stringWithFormat:@"[%@] v0.3.24 RFB50 phase=sourceExcluded samples=%u scope=running throughFrame=%llu | Phiên đang chạy · chỉ tính khoảng đo đã hoàn tất",
+            [rows addObject:[NSString stringWithFormat:@"[%@] v0.3.25 RFB50 phase=sourceExcluded samples=%u scope=running throughFrame=%llu | Phiên đang chạy · chỉ tính khoảng đo đã hoàn tất",
                 clock,saved.excluded,(unsigned long long)saved.throughFrame]];
             [rows addObject:[NSString stringWithFormat:@"[%@] %@",clock,tv123Summary(TVDirect,saved.direct,saved.throughFrame,YES)]];
             [rows addObject:[NSString stringWithFormat:@"[%@] %@",clock,tv123Summary(TVRemote,saved.remote,saved.throughFrame,YES)]];
