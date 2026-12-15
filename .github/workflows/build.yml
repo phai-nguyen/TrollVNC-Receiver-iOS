@@ -33,6 +33,10 @@ jobs:
             -I "$RUNNER_TEMP/host/include" tests/test-rfb-request-wire.c Sources/TV108RFBRead.c \
             "$RUNNER_TEMP/host/libvncclient.a" -lm -o "$RUNNER_TEMP/test-wire"
           timeout 15 "$RUNNER_TEMP/test-wire"
+      - name: Check LAN throughput, timeouts and fragmented transfers
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Werror -pthread -ISources tests/test-lan.c -o "$RUNNER_TEMP/test-lan"
+          timeout 35 "$RUNNER_TEMP/test-lan"
       - name: Verify touch transitions and input wakeups during a stalled read
         run: |
           clang -std=c11 -O2 -Wall -Wextra -Werror -pthread tests/test-input.c Sources/TV108RFBRead.c -o "$RUNNER_TEMP/test-input"
@@ -107,20 +111,20 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/TrollVNCReceiver.app Payload/
           app=Payload/TrollVNCReceiver.app
           plutil -lint "$app/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "0.3.26"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "36"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "0.3.27"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "37"
           test -s "$app/Assets.car"
           icon_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist")"
           test "$icon_name" = AppIcon
           echo "Compiled app icon: $icon_name"
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.26.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.26.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.27.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.27.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.26
+          name: TrollVNC-Receiver-v0.3.27
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
