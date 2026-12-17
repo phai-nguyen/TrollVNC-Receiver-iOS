@@ -12,6 +12,8 @@ targets:
     type: application
     platform: iOS
     sources:
+      - path: build-airplay/NOTICE.txt
+        buildPhase: resources
       - path: Sources
         excludes:
           - "H264DecoderProbe.*"
@@ -29,10 +31,11 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: TrollVNC Receiver
-        CFBundleShortVersionString: "0.3.28"
-        CFBundleVersion: "38"
+        CFBundleShortVersionString: "0.3.29"
+        CFBundleVersion: "39"
         UILaunchScreen: {}
-        NSLocalNetworkUsageDescription: Kết nối tới TrollVNC Server của bạn trong mạng Wi-Fi nội bộ.
+        NSLocalNetworkUsageDescription: Kết nối TrollVNC và công bố loa AirPlay trên mạng Wi-Fi khi bạn bật nhận tiếng.
+        NSBonjourServices: ["_raop._tcp"]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIRequiresFullScreen: true
     settings:
@@ -40,7 +43,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: vn.phai.trollvnc.receiver
         HEADER_SEARCH_PATHS: ["$(SRCROOT)/VNCSource/include", "$(SRCROOT)/build-vnc/include"]
         LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/build-vnc", "$(SRCROOT)/Vendor/lib"]
-        OTHER_LDFLAGS: ["$(SRCROOT)/build-vnc/libvncclient.a", "-ljpeg", "-lz"]
+        OTHER_LDFLAGS: ["$(SRCROOT)/build-vnc/libvncclient.a", "-ljpeg", "-lz", "-liconv", "$(SRCROOT)/build-airplay/target/aarch64-apple-ios/release/libopenairplay1.a"]
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:

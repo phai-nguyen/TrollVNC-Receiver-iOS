@@ -41,19 +41,41 @@ jobs:
         run: |
           clang -std=c11 -O2 -Wall -Wextra -Werror -pthread tests/test-input.c Sources/TV108RFBRead.c -o "$RUNNER_TEMP/test-input"
           timeout 15 "$RUNNER_TEMP/test-input"
-          for test in origin source audio audio-queue; do
+          for test in origin source airplay; do
             clang -std=c11 -O2 -Wall -Wextra -Werror "tests/test-$test.c" -o "$RUNNER_TEMP/test-$test"
             "$RUNNER_TEMP/test-$test"
           done
+      - uses: actions/checkout@v4
+        with:
+          repository: st3fan/openairplay1
+          ref: 797837d69d7fe33cb7af6cd7460931599079eaf2
+          path: RAOPSource
+          persist-credentials: false
+      - name: Check RAOP negotiation, ALAC decoding and end-to-end PCM handoff
+        run: |
+          python3 scripts/prepare-airplay.py
+          cargo test --locked --manifest-path build-airplay/Cargo.toml --lib --tests
   build:
     needs: test-request
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: "16.4"
+      - uses: actions/checkout@v4
+        with:
+          repository: st3fan/openairplay1
+          ref: 797837d69d7fe33cb7af6cd7460931599079eaf2
+          path: RAOPSource
+          persist-credentials: false
+      - name: Build AirPlay audio receiver for ARM64
+        run: |
+          python3 scripts/prepare-airplay.py
+          rustup target add aarch64-apple-ios
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --release --locked --manifest-path build-airplay/Cargo.toml --target aarch64-apple-ios
+          xcrun lipo build-airplay/target/aarch64-apple-ios/release/libopenairplay1.a -verify_arch arm64
       - name: Fetch pinned VNC dependency
         uses: actions/checkout@v4
         with:
@@ -111,20 +133,22 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/TrollVNCReceiver.app Payload/
           app=Payload/TrollVNCReceiver.app
           plutil -lint "$app/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "0.3.28"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "38"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "0.3.29"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "39"
           test -s "$app/Assets.car"
+          test -s "$app/NOTICE.txt"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSBonjourServices:0' "$app/Info.plist")" = "_raop._tcp"
           icon_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist")"
           test "$icon_name" = AppIcon
           echo "Compiled app icon: $icon_name"
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.28.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.28.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.29.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.29.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.28
+          name: TrollVNC-Receiver-v0.3.29
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

@@ -7,3 +7,6 @@ Generated/
 .DS_Store
 VNCSource/
 build-vnc/
+
+build-airplay/
+RAOPSource/
