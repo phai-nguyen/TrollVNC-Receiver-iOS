@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MIT
+// Bounded ALAC inbox, used by the network and decoder threads only.
+// FLUSH and STOP are out-of-band so a full queue cannot hide a seek.
+use super::Command;
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+#[derive(Default)]
+struct State {
+    queue: VecDeque<Command>,
+    flush: bool,
+    stopped: bool,
+    drops: u32,
+    lost: u32,
+}
+struct Shared {
+    state: Mutex<State>,
+    ready: Condvar,
+    limit: usize,
+}
+#[derive(Clone)]
+pub(super) struct Sender(Arc<Shared>);
+pub(super) struct Receiver(Arc<Shared>);
+
+pub(super) fn channel(limit: usize) -> (Sender, Receiver) {
+    let shared = Arc::new(Shared {
+        state: Mutex::default(),
+        ready: Condvar::new(),
+        limit,
+    });
+    (Sender(shared.clone()), Receiver(shared))
+}
+impl Sender {
+    pub(super) fn send(&self, cmd: Command) {
+        let mut s = self.0.state.lock().unwrap();
+        if s.stopped {
+            return;
+        }
+        match cmd {
+            Command::Stop => {
+                s.queue.clear();
+                s.stopped = true;
+            }
+            Command::Flush => {
+                s.queue.clear();
+                s.flush = true;
+            }
+            _ => {
+                if matches!(cmd, Command::Silence { .. }) {
+                    s.lost = s.lost.saturating_add(1);
+                }
+                if s.queue.len() >= self.0.limit {
+                    s.queue.pop_front();
+                    s.drops = s.drops.saturating_add(1);
+                }
+                s.queue.push_back(cmd);
+                if s.queue.len() > 1 {
+                    return;
+                }
+            }
+        }
+        drop(s);
+        self.0.ready.notify_one();
+    }
+}
+impl Receiver {
+    pub(super) fn stats(&self) -> (u32, u32, u32) {
+        let s = self.0.state.lock().unwrap();
+        (s.queue.len() as u32, s.drops, s.lost)
+    }
+    pub(super) fn interrupted(&self) -> bool {
+        let s = self.0.state.lock().unwrap();
+        s.stopped || s.flush
+    }
+    // Wait against the sender clock without holding up a seek or teardown.
+    pub(super) fn wait_start(&self, wait: Duration) -> bool {
+        let s = self.0.state.lock().unwrap();
+        let (s, _) = self
+            .0
+            .ready
+            .wait_timeout_while(s, wait, |s| !s.stopped && !s.flush)
+            .unwrap();
+        !s.stopped && !s.flush
+    }
+    pub(super) fn recv(&self) -> Result<Command, ()> {
+        let mut s = self.0.state.lock().unwrap();
+        loop {
+            if s.stopped {
+                return Err(());
+            }
+            if s.flush {
+                s.flush = false;
+                return Ok(Command::Flush);
+            }
+            if let Some(cmd) = s.queue.pop_front() {
+                return Ok(cmd);
+            }
+            s = self.0.ready.wait(s).unwrap();
+        }
+    }
+}

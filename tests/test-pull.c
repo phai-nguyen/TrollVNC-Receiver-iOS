@@ -1,0 +1,87 @@
+#include "../Sources/TV130Ring.h"
+#include <assert.h>
+#include <stdio.h>
+#include <pthread.h>
+#include <sched.h>
+
+static TV130Ring ring;
+static float l[4096], r[4096];
+static int16_t pcm[2*882];
+static void fill(uint64_t t,unsigned n) {
+    for(unsigned i=0;i<n;i++) {
+        pcm[i*2]=(int16_t)(1+(t+i)%30000);
+        pcm[i*2+1]=-pcm[i*2];
+    }
+}
+static bool feed(uint64_t t,unsigned n) {
+    unsigned peak=0;
+    fill(t,n);
+    bool ok=tv130Push(&ring,pcm,n,&peak);
+    if(ok) assert(peak>0);
+    return ok;
+}
+static void check(uint64_t t,unsigned n) {
+    for(unsigned i=0;i<n;i++) {
+        assert(l[i]==(1+(t+i)%30000)/32768.f);
+        assert(r[i]==-l[i]);
+    }
+}
+static void transitions(void) {
+    tv130Init(&ring);
+    assert(!tv130Pull(&ring,l,r,512) && !ring.underruns);
+    assert(feed(0,352));
+    assert(!tv130Pull(&ring,l,r,512) && !ring.underruns);
+    for(int i=1;i<6;i++) assert(feed(352*i,352));
+    assert(tv130Pull(&ring,l,r,512)==512); check(0,512);
+    tv130Flush(&ring);
+    assert(!tv130Queued(&ring));
+    for(int i=0;i<6;i++) assert(feed(9000+352*i,352));
+    assert(tv130Pull(&ring,l,r,4096)==2112); check(9000,2112);
+    for(int i=2112;i<4096;i++) assert(!l[i] && !r[i]);
+    assert(ring.underruns==1 && ring.missing==4096-2112);
+    assert(!tv130Pull(&ring,l,r,512) && ring.underruns==1);
+    for(unsigned i=0;i<10;i++) assert(feed(882*i,882));
+    assert(!feed(0,1));
+    assert(tv130Queued(&ring)==8820);
+    assert(tv130Pull(&ring,l,r,4096)==4096); check(0,4096);
+    assert(feed(8820,882));
+    tv130Flush(&ring);
+    assert(!tv130Pull(&ring,l,r,512));
+    assert(!ring.running && !tv130Queued(&ring));
+}
+// 44.1 kHz, ALAC blocks of 352, delivery in bursts and changing render sizes.
+// Simulated speaker-completion notifications never arrive.
+static void steady(void) {
+    tv130Init(&ring);
+    unsigned sizes[]={128,256,441,512,1024,471,469,940};
+    uint64_t in=0,out=0;
+    for(int i=0;out<60*44100;i++) {
+        while(in-out<5000) {assert(feed(in,352));in+=352;}
+        unsigned n=sizes[i%8];
+        assert(tv130Pull(&ring,l,r,n)==n); check(out,n);out+=n;
+        assert(tv130Queued(&ring)==in-out);
+    }
+    assert(!ring.underruns && !ring.missing && ring.rendered==out);
+    printf("PASS 60s simulated, %llu rendered, 0 underruns\n",(unsigned long long)out);
+}
+enum { packets=3000 };
+static void *producer(void *unused) {
+    (void)unused;
+    for(unsigned i=0;i<packets;i++) while(!feed(i*352,352)) sched_yield();
+    return NULL;
+}
+static void concurrent(void) {
+    tv130Init(&ring);
+    pthread_t th;
+    assert(!pthread_create(&th,NULL,producer,NULL));
+    for(unsigned i=0;i<packets;i++) {
+        while(tv130Queued(&ring)<(i?352:2112)) sched_yield();
+        assert(tv130Pull(&ring,l,r,352)==352); check(i*352,352);
+    }
+    assert(!pthread_join(th,NULL) && !tv130Queued(&ring));
+    assert(!ring.underruns);
+}
+int main(void) {
+    transitions(); steady(); concurrent();
+    puts("PASS bounded PCM, prime, re-prime, zero-fill, FLUSH, concurrent wraparound");
+}

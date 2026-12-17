@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include "TV129PCM.h"
+#include <stdatomic.h>
+#include <string.h>
+
+// One serial decoder producer, one AVAudioSourceNode consumer. All cursors
+// count stereo frames. The producer never modifies the reader's cursor.
+enum { TV130Capacity=16384, TV130Limit=8820, TV130Prime=1764 };
+typedef struct {
+    _Atomic(uint64_t) head, tail, cutoff;
+    _Atomic(uint64_t) rendered, underruns, missing, priming;
+    uint64_t applied; // consumer only
+    bool running;     // consumer only
+    float left[TV130Capacity], right[TV130Capacity];
+} TV130Ring;
+
+static inline void tv130Init(TV130Ring *q) {
+    atomic_init(&q->head,0); atomic_init(&q->tail,0); atomic_init(&q->cutoff,0);
+    atomic_init(&q->rendered,0); atomic_init(&q->underruns,0);
+    atomic_init(&q->missing,0); atomic_init(&q->priming,0);
+    q->applied=0; q->running=false;
+}
+static inline unsigned tv130Queued(TV130Ring *q) {
+    uint64_t r=atomic_load_explicit(&q->tail,memory_order_acquire);
+    uint64_t cut=atomic_load_explicit(&q->cutoff,memory_order_acquire);
+    uint64_t w=atomic_load_explicit(&q->head,memory_order_acquire);
+    return (unsigned)(w-(r>cut?r:cut));
+}
+// Publish the boundary. Storage isn't reused until the render thread releases it.
+static inline void tv130Flush(TV130Ring *q) {
+    atomic_store_explicit(&q->cutoff,atomic_load_explicit(&q->head,memory_order_relaxed),memory_order_release);
+}
+static inline bool tv130Push(TV130Ring *q,const int16_t *pcm,unsigned n,unsigned *peak) {
+    if(!n || n>882 || tv130Queued(q)+n>TV130Limit) return false;
+    uint64_t w=atomic_load_explicit(&q->head,memory_order_relaxed);
+    if(w-atomic_load_explicit(&q->tail,memory_order_acquire)+n>TV130Capacity) return false;
+    unsigned pos=(unsigned)(w%TV130Capacity);
+    unsigned first=n<TV130Capacity-pos?n:TV130Capacity-pos;
+    unsigned a=tv129Split(pcm,first,q->left+pos,q->right+pos);
+    unsigned b=tv129Split(pcm+first*2,n-first,q->left,q->right);
+    if(a>*peak) *peak=a;
+    if(b>*peak) *peak=b;
+    atomic_store_explicit(&q->head,w+n,memory_order_release);
+    return true;
+}
+// Real-time thread: no locks, scheduling, allocations, logging or waiting.
+static inline unsigned tv130Pull(TV130Ring *q,float *l,float *r,unsigned n) {
+    uint64_t read=atomic_load_explicit(&q->tail,memory_order_relaxed);
+    uint64_t head=atomic_load_explicit(&q->head,memory_order_acquire);
+    uint64_t cut=atomic_load_explicit(&q->cutoff,memory_order_acquire);
+    if(cut!=q->applied) {
+        read=cut;
+        q->applied=cut;
+        q->running=false;
+        if(head<cut) head=cut;
+    }
+    unsigned available=(unsigned)(head-read);
+    if(available>=TV130Prime) q->running=true;
+    unsigned take=q->running?(available<n?available:n):0;
+    unsigned pos=(unsigned)(read%TV130Capacity);
+    unsigned first=take<TV130Capacity-pos?take:TV130Capacity-pos;
+    if(take) {
+        memcpy(l,q->left+pos,first*sizeof(float));
+        memcpy(r,q->right+pos,first*sizeof(float));
+        memcpy(l+first,q->left,(take-first)*sizeof(float));
+        memcpy(r+first,q->right,(take-first)*sizeof(float));
+        atomic_fetch_add_explicit(&q->rendered,take,memory_order_relaxed);
+    }
+    if(take<n) {
+        memset(l+take,0,(n-take)*sizeof(float));
+        memset(r+take,0,(n-take)*sizeof(float));
+        if(q->running) {
+            atomic_fetch_add_explicit(&q->underruns,1,memory_order_relaxed);
+            atomic_fetch_add_explicit(&q->missing,n-take,memory_order_relaxed);
+            q->running=false;
+        } else atomic_fetch_add_explicit(&q->priming,n,memory_order_relaxed);
+    }
+    atomic_store_explicit(&q->tail,read+take,memory_order_release);
+    return take;
+}

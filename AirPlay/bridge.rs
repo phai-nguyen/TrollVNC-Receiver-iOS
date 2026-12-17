@@ -35,6 +35,10 @@ impl AudioSink for Host {
             }
         }
     }
+    fn diagnostics(&mut self, queued_ms: u32, dropped: u32, lost: u32, errors: u32) {
+        self.signal(7, queued_ms, dropped);
+        self.signal(8, lost, errors);
+    }
     fn flush(&mut self) {
         self.signal(5, 0, 0);
     }

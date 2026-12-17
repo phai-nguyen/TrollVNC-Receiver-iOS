@@ -57,8 +57,39 @@ edit('src/session.rs','                    Ok(n) => n,','                    Ok(
 edit('src/session.rs','let Ok(n) = result else { return };','let Ok((n,src)) = result else { return };\n                    if src.ip()!=client_timing.ip() {continue;}')
 edit('src/rtsp.rs','if reader.read_line(&mut line).await? == 0 {','if reader.take(16385).read_line(&mut line).await? == 0 {')
 edit('src/rtsp.rs','    while line.ends_with','    if line.len()>16384 {return Err(bad_data("line too large".into()));}\n    while line.ends_with')
-# Bound player memory even when the phone stalls. Do not block the RTSP runtime.
-edit('src/player.rs','use std::sync::mpsc::{Receiver, Sender};','use std::sync::mpsc::{Receiver, SyncSender as Sender};')
-edit('src/player.rs','std::sync::mpsc::channel();','std::sync::mpsc::sync_channel(512);')
-for cmd in ['Frame','Silence','Flush','Stop']:
-    edit('src/player.rs','.send(Command::'+cmd,'.try_send(Command::'+cmd)
+# FLUSH and teardown must preempt queued packets, including during an NTP wait.
+shutil.copyfile("AirPlay/inbox.rs",root/"src/inbox.rs")
+edit('src/player.rs','use std::sync::mpsc::{Receiver, Sender};',
+     '#[path="inbox.rs"] mod inbox;\nuse inbox::{Receiver,Sender};')
+edit('src/player.rs','Sender<Command>','Sender',2)
+edit('src/player.rs','Receiver<Command>','Receiver',2)
+edit('src/player.rs','std::sync::mpsc::channel();',
+     'inbox::channel((config.sample_rate * 4 / config.frames_per_packet.max(1)).clamp(8,512) as usize);')
+edit('src/player.rs','let _ = self.tx.send(Command::','self.tx.send(Command::',3)
+edit('src/player.rs','let _ = tx.send(Command::Stop);','tx.send(Command::Stop);')
+edit('src/player.rs','pcm: &[i16], sink: &mut dyn AudioSink)', 'pcm: &[i16], sink: &mut dyn AudioSink, rx: &Receiver)')
+edit('src/player.rs',', sink.as_mut());',', sink.as_mut(), &rx);',2)
+edit('src/player.rs','self.await_start_instant();','self.await_start_instant(rx);')
+edit('src/player.rs','        sink.write(&chunk);','        if !rx.interrupted() { sink.write(&chunk); }')
+edit('src/player.rs','fn await_start_instant(&self)', 'fn await_start_instant(&self, rx: &Receiver)')
+edit('src/player.rs','std::thread::sleep(Duration::from_nanos(wait));','rx.wait_start(Duration::from_nanos(wait));')
+# Distinguish loss concealment, inbox overflow and ALAC failures from device starvation.
+edit('src/sink.rs','    fn flush(&mut self);','''    fn flush(&mut self);
+    /// Receiver diagnostics for jitter loss, queue pressure and decode errors.
+    fn diagnostics(&mut self, _queued_ms:u32, _dropped:u32, _lost:u32, _errors:u32) {}''')
+edit('src/player.rs','    while let Ok(command)', '''    let mut errors=0u32;
+    let mut calls=0u32;
+    let report=|sink: &mut dyn AudioSink, errors| {
+        let (queued,dropped,lost)=rx.stats();
+        let ms=queued as u64 * config.frames_per_packet as u64 * 1000 / config.sample_rate as u64;
+        sink.diagnostics(ms as u32,dropped,lost,errors);
+    };
+    while let Ok(command)''')
+edit('src/player.rs','        match command {','''        calls=calls.wrapping_add(1);
+        if calls % 32 == 0 || matches!(command, Command::Flush) {report(sink.as_mut(),errors);}
+        match command {''')
+edit('src/player.rs','                    debug!("player: dropping undecodable', '''                    errors=errors.saturating_add(1);
+                    debug!("player: dropping undecodable''')
+edit('src/player.rs','    debug!("player: stopped, {decoded_packets} packets played");','    report(sink.as_mut(), errors);\n    debug!("player: stopped, {decoded_packets} packets played");')
+with (root/'src/player.rs').open('a') as out:
+    out.write("\n"+Path('AirPlay/inbox-tests.rs').read_text())
