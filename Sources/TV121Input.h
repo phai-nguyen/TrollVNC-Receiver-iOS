@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "TVMT1.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdbool.h>
@@ -17,12 +18,41 @@ typedef struct {
     uint32_t key;
     TV121Kind kind;
     bool pressed;
+    bool motion;
+    TVMTFrame contacts;
 } TV121Event;
 typedef struct {
     TV121Event events[TV121Capacity];
     unsigned count, merged, overflows;
     bool pressed;
+    uint8_t touchMask;
 } TV121Input;
+
+// Merge movement only within a stable set of fingers. A partial lift must
+// stay in the queue even if a remaining finger moves before the write.
+static inline void tvmtEnqueue(TV121Input *q, TVMTFrame f, double at) {
+    TV121Kind kind=!f.mask ? TV121Up : (f.mask & ~q->touchMask) ? TV121Down : TV121Move;
+    bool motion=f.mask && f.mask==q->touchMask;
+    if (motion && q->count) {
+        TV121Event *last=&q->events[q->count-1];
+        if (last->motion && last->contacts.mask==f.mask &&
+            last->contacts.width==f.width && last->contacts.height==f.height) {
+            --q->count;
+            ++q->merged;
+        }
+    }
+    if (q->count>=TV121Capacity) {
+        ++q->overflows;
+        q->count=0;
+        TVMTFrame cancel=f; cancel.mask=0; cancel.cancel=true;
+        q->events[q->count++]=(TV121Event){.at=at,.kind=TV121Up,.contacts=cancel};
+        kind=f.mask?TV121Down:TV121Up;
+        motion=false;
+    }
+    q->events[q->count++]=(TV121Event){.at=at,.kind=kind,.pressed=f.mask!=0,.motion=motion,.contacts=f};
+    q->pressed=f.mask!=0;
+    q->touchMask=f.mask;
+}
 
 static inline void tv121Pointer(TV121Input *q, int x, int y, int mask, double at) {
     const bool pressed = mask == 1;

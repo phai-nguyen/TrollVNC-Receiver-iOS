@@ -98,7 +98,10 @@ static void checkFlow(void) {
     puts("PASS TVP1 feedback history, 120/200/300 ms buckets, rotation, wrap, sequence reset");
 }
 
+#define TVMT_TEST_EMBEDDED
+#include "test-multitouch.c"
 int main(void) {
+    testMulti();
     checkFlow();
     Pair p={0};
     int sockets[2];
