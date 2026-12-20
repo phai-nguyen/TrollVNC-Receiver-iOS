@@ -130,7 +130,69 @@ static void game(void) {
     assert(ring.limit==8820);
     puts("PASS game250 prewarm, 100 ms PCM ceiling, FLUSH, 60s pull simulation, mode reset");
 }
+// 150 ms starts at the same mixer threshold as game250. Pressure can
+// increase decode-ahead without ever pausing healthy audio to fill it.
+static void adaptive(void) {
+    tv135InitAdaptive(&ring);
+    assert(tv135Limit(&ring)==4410 && !ring.level);
+    for(int i=0;i<16;i++) assert(!tv130Pull(&ring,l,r,941));
+    assert(!ring.boosts && !ring.underruns);
+    for(unsigned i=0;i<5;i++) assert(feed(i*882,882));
+    assert(!feed(4410,1));
+    assert(tv130Pull(&ring,l,r,941)==941); check(0,941);
+    tv135Network(&ring,1,0,0);
+    assert(tv130Pull(&ring,l,r,941)==941); check(941,941);
+    assert(!ring.level);
+    tv135Network(&ring,4,0,0);
+    assert(tv130Pull(&ring,l,r,941)==941); check(1882,941);
+    assert(ring.level==1 && tv135Limit(&ring)==6174 && ring.boosts==1);
+    tv135Network(&ring,0,2,0);
+    assert(tv130Pull(&ring,l,r,941)==941); check(2823,941);
+    assert(ring.level==2 && tv135Limit(&ring)==7938);
+    tv135Network(&ring,0,0,1);
+    assert(tv130Pull(&ring,l,r,941)==646); check(3764,646);
+    assert(ring.level==2 && ring.boosts==2 && ring.underruns==1);
+    assert(ring.missing==295 && !ring.running);
+    // 120 ms refill. At 119.98 ms, no sample may be consumed.
+    for(unsigned i=0;i<5;i++) assert(feed(4410+i*882,882));
+    assert(feed(8820,881));
+    assert(!tv130Pull(&ring,l,r,441) && tv130Queued(&ring)==5291);
+    assert(feed(9701,1));
+    uint64_t in=9702,out=4410;
+    for(unsigned i=1;i<=2000;i++) {
+        while(feed(in,352)) in+=352;
+        assert(tv130Pull(&ring,l,r,441)==441); check(out,441);
+        out+=441;
+        assert(ring.level==2-i/1000);
+        assert(tv130Queued(&ring)==in-out);
+    }
+    assert(ring.underruns==1 && tv135Limit(&ring)==4410);
+    // An actual short read also promotes the next refill without any hint.
+    tv130Flush(&ring);
+    assert(!tv130Pull(&ring,l,r,441));
+    assert(feed(0,882) && feed(882,882));
+    assert(tv130Pull(&ring,l,r,2048)==1764); check(0,1764);
+    assert(ring.level==1 && ring.boosts==3);
+    for(unsigned i=0;i<3;i++) assert(feed(i*882,882));
+    assert(!tv130Pull(&ring,l,r,941));
+    assert(feed(2646,882));
+    assert(tv130Pull(&ring,l,r,941)==941); check(0,941);
+    tv135Network(&ring,0,0,1);
+    tv130Flush(&ring);
+    assert(feed(8000,882) && feed(8882,882));
+    assert(tv130Pull(&ring,l,r,941)==941); check(8000,941);
+    assert(!ring.level && !ring.pressure && tv135Limit(&ring)==4410);
+    tv134InitRing(&ring,true);
+    tv135Network(&ring,8,9,4);
+    assert(feed(0,882) && feed(882,882));
+    assert(tv130Pull(&ring,l,r,2048)==1764);
+    assert(!ring.level && !ring.boosts && !ring.pressure);
+    assert(tv135Limit(&ring)==4410);
+    puts("PASS game150 burst detection, bounded refill, decay, FLUSH and legacy isolation");
+}
+
 int main(void) {
+    adaptive();
     game();
     probe();
     transitions(); steady(); concurrent();

@@ -147,6 +147,7 @@ mod tests {
                 let note=String::from_utf8_lossy(note);
                 let policy=if note.starts_with("mode=fast450 framesPerPacket=4096 maxLead=3 ") {2}
                     else if note.starts_with("mode=game250 framesPerPacket=4096 maxLead=1 ") {3}
+                    else if note.starts_with("mode=game150 framesPerPacket=4096 maxLead=1 ") {4}
                     else if note.starts_with("mode=sync framesPerPacket=4096 maxLead=128 ") {1}
                     else {0};
                 POLICY.store(policy,SeqCst);
@@ -214,8 +215,8 @@ mod tests {
 
     #[test]
     fn vnc_bridge_pcm_flush_teardown() {
-        // Exercise all three per-connection policies without concurrent use of the test callback.
-        for mode in [0u32,1,2] {
+        // Exercise all four per-connection policies without concurrent use of the test callback.
+        for mode in [0u32,1,2,3] {
             PORT.store(0,SeqCst);
             POLICY.store(0,SeqCst);
             for flag in [&STOP,&SOUND,&FLUSH,&READY,&ENDED] { flag.store(false,SeqCst); }

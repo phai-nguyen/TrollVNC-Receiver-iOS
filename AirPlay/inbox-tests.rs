@@ -61,6 +61,30 @@ mod latency_reset_tests {
 mod game_start_tests {
     use super::*;
     #[test]
+    fn adaptive_wait_counts_ordered_packets_and_rearms_after_flush() {
+        let mode=crate::latency::ADAPTIVE;
+        let (tx,rx)=inbox::stream(48,352,crate::latency::lead(mode,44100,352));
+        let prime=crate::latency::game_prebuffer(mode,44100,352).unwrap();
+        let wake=crate::latency::wake_packets(mode,352,prime);
+        assert_eq!(wake,Some(12));
+        for ts in 0..11 { tx.send(Command::Frame { ts,packet:vec![1] }); }
+        let t=std::time::Instant::now();
+        assert!(rx.wait_start(Duration::from_millis(20),wake));
+        assert!(t.elapsed()>=Duration::from_millis(15));
+        tx.send(Command::Frame { ts:11,packet:vec![1] });
+        let t=std::time::Instant::now();
+        assert!(rx.wait_start(Duration::from_secs(2),wake));
+        assert!(t.elapsed()<Duration::from_secs(1));
+        assert_eq!(rx.stats(),(12,0,0));
+        tx.send(Command::Flush);
+        assert!(!rx.wait_start(Duration::from_secs(2),wake));
+        assert!(matches!(rx.recv(),Ok(Command::Flush)));
+        assert!(rx.first_ns().is_none());
+        assert_eq!(rx.stats(),(0,0,0));
+        tx.send(Command::Stop);
+        assert!(!rx.wait_start(Duration::from_secs(2),wake));
+    }
+    #[test]
     fn startup_wakes_on_ordered_media_without_discarding() {
         let (tx,rx) = inbox::stream(48,352,18);
         let wake = crate::latency::wake_packets(crate::latency::GAME,352,10);

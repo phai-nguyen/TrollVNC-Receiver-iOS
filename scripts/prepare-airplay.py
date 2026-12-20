@@ -64,9 +64,9 @@ edit('src/player.rs','use std::sync::mpsc::{Receiver, Sender};',
 edit('src/player.rs','Sender<Command>','Sender',2)
 edit('src/player.rs','Receiver<Command>','Receiver',2)
 edit('src/player.rs','let prebuffer_packets = prebuffer_packets(&config);',
-     '''let prebuffer_packets = if sink.start_mode() == crate::latency::GAME {
-            crate::latency::game_prebuffer(config.sample_rate, config.frames_per_packet)
-        } else { prebuffer_packets(&config) };''')
+     '''let prebuffer_packets = crate::latency::game_prebuffer(
+            sink.start_mode(), config.sample_rate, config.frames_per_packet,
+        ).unwrap_or_else(|| prebuffer_packets(&config));''')
 edit('src/player.rs','std::sync::mpsc::channel();',
      'inbox::stream((config.sample_rate * 4 / config.frames_per_packet.max(1)).clamp(8,512) as usize, config.frames_per_packet, crate::latency::lead(sink.start_mode(),config.sample_rate,config.frames_per_packet));')
 edit('src/player.rs','let _ = self.tx.send(Command::','self.tx.send(Command::',3)
