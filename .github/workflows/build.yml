@@ -66,6 +66,7 @@ jobs:
         run: |
           python3 scripts/prepare-airplay.py
       - name: Reuse Rust dependencies (optional)
+        id: rust-cache
         if: (github.event_name == 'push' || inputs.use_rust_cache) && vars.DISABLE_RUST_CACHE != 'true'
         continue-on-error: true
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -80,6 +81,8 @@ jobs:
       - name: Check RAOP negotiation, ALAC decoding and end-to-end PCM handoff
         run: |
           cargo test --locked --manifest-path build-airplay/Cargo.toml --lib --tests
+          cache="${{ steps.rust-cache.outcome == 'skipped' && 'đã tắt' || steps.rust-cache.outcome == 'failure' && 'lỗi khôi phục' || steps.rust-cache.outputs.cache-hit == 'true' && 'khớp khóa' || 'không khớp khóa' }}"
+          echo "- Kiểm thử AirPlay trên Linux · ${SECONDS} giây chạy Cargo · Cache Rust $cache" >> "$GITHUB_STEP_SUMMARY"
   build:
     needs: [test-request, test-airplay]
     runs-on: macos-15
@@ -100,6 +103,7 @@ jobs:
           python3 scripts/prepare-airplay.py
           rustup target add aarch64-apple-ios
       - name: Reuse Rust dependencies (optional)
+        id: rust-cache
         if: (github.event_name == 'push' || inputs.use_rust_cache) && vars.DISABLE_RUST_CACHE != 'true'
         continue-on-error: true
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -114,6 +118,8 @@ jobs:
       - name: Build AirPlay audio receiver for ARM64
         run: |
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --release --locked --manifest-path build-airplay/Cargo.toml --target aarch64-apple-ios
+          cache="${{ steps.rust-cache.outcome == 'skipped' && 'đã tắt' || steps.rust-cache.outcome == 'failure' && 'lỗi khôi phục' || steps.rust-cache.outputs.cache-hit == 'true' && 'khớp khóa' || 'không khớp khóa' }}"
+          echo "- Biên dịch AirPlay cho iOS ARM64 · ${SECONDS} giây chạy Cargo · Cache Rust $cache" >> "$GITHUB_STEP_SUMMARY"
           xcrun lipo build-airplay/target/aarch64-apple-ios/release/libopenairplay1.a -verify_arch arm64
       - name: Fetch pinned VNC dependency
         uses: actions/checkout@v4
@@ -166,6 +172,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project TrollVNCReceiver.xcodeproj -scheme TrollVNCReceiver -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build 2>&1 | tee diagnostics/build.log
+          echo "- Biên dịch ứng dụng bằng Xcode · ${SECONDS} giây" >> "$GITHUB_STEP_SUMMARY"
       - name: Package and verify
         run: |
           mkdir -p Payload artifacts
