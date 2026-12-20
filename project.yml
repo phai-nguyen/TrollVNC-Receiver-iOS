@@ -31,8 +31,8 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: TrollVNC Receiver
-        CFBundleShortVersionString: "0.3.33"
-        CFBundleVersion: "43"
+        CFBundleShortVersionString: "0.3.34"
+        CFBundleVersion: "44"
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: TrollVNC kết nối với máy chủ qua Wi-Fi và giới thiệu loa AirPlay trên mạng nội bộ sau khi kết nối. Bạn có thể tắt nhận AirPlay trong Cài đặt.
         NSBonjourServices: ["_raop._tcp"]

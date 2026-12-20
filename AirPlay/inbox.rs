@@ -14,6 +14,7 @@ struct State {
     drops: u32,
     lost: u32,
     first_ns: Option<u64>,
+    wake_packets: Option<usize>,
     resend_replies: u32,
     late: u32,
 }
@@ -73,7 +74,7 @@ impl Sender {
                     s.drops = s.drops.saturating_add(1);
                 }
                 s.queue.push_back(cmd);
-                if s.queue.len() > 1 {
+                if s.queue.len() > 1 && s.wake_packets != Some(s.queue.len()) {
                     return;
                 }
             }
@@ -98,14 +99,15 @@ impl Receiver {
         let s = self.0.state.lock().unwrap();
         s.stopped || s.flush
     }
-    // Wait against the sender clock without holding up a seek or teardown.
-    pub(super) fn wait_start(&self, wait: Duration) -> bool {
-        let s = self.0.state.lock().unwrap();
-        let (s, _) = self
-            .0
-            .ready
-            .wait_timeout_while(s, wait, |s| !s.stopped && !s.flush)
-            .unwrap();
+    // The single decoder may also wake on a full game startup budget.
+    // Install the threshold under the same mutex as send to avoid lost wakes.
+    pub(super) fn wait_start(&self, wait: Duration, packets: Option<usize>) -> bool {
+        let mut s = self.0.state.lock().unwrap();
+        s.wake_packets = packets;
+        let (mut s, _) = self.0.ready.wait_timeout_while(s, wait, |s| {
+            !s.stopped && !s.flush && packets.is_none_or(|n| s.queue.len() < n)
+        }).unwrap();
+        s.wake_packets = None;
         !s.stopped && !s.flush
     }
     pub(super) fn recv(&self) -> Result<Command, ()> {

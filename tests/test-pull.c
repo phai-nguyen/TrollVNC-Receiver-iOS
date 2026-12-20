@@ -105,7 +105,33 @@ static void probe(void) {
     assert(tv132Since(tv132Read(&p).signal,4000)==2);
     puts("PASS mixer probe, silence, signal and stale render across FLUSH");
 }
+static void game(void) {
+    tv134InitRing(&ring,true);
+    assert(ring.limit==4410);
+    // Prewarmed output stays silent until the player releases actual PCM.
+    for (unsigned i=0;i<30;i++) assert(!tv130Pull(&ring,l,r,941));
+    assert(!ring.underruns && ring.priming==30*941);
+    for (unsigned i=0;i<5;i++) assert(feed(882*i,882));
+    assert(!feed(4410,1) && tv130Queued(&ring)==4410);
+    tv130Flush(&ring);
+    assert(!tv130Pull(&ring,l,r,941) && !ring.running);
+    unsigned sizes[]={941,940,471,128,256,441,512,1024};
+    uint64_t in=0,out=0;
+    for (unsigned i=0;out<60*44100;i++) {
+        while (feed(in,352)) in+=352;
+        assert(tv130Queued(&ring)==in-out && in-out<=4410);
+        unsigned n=sizes[i%8];
+        assert(tv130Pull(&ring,l,r,n)==n);
+        check(out,n);
+        out+=n;
+    }
+    assert(!ring.underruns && !ring.missing && ring.rendered==out);
+    tv130Init(&ring);
+    assert(ring.limit==8820);
+    puts("PASS game250 prewarm, 100 ms PCM ceiling, FLUSH, 60s pull simulation, mode reset");
+}
 int main(void) {
+    game();
     probe();
     transitions(); steady(); concurrent();
     puts("PASS bounded PCM, prime, re-prime, zero-fill, FLUSH, concurrent wraparound");

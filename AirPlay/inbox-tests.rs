@@ -27,7 +27,7 @@ mod inbox_tests {
             tx.send(Command::Flush);
         });
         let t = std::time::Instant::now();
-        assert!(!rx.wait_start(Duration::from_secs(2)));
+        assert!(!rx.wait_start(Duration::from_secs(2),None));
         assert!(t.elapsed() < Duration::from_secs(1));
         th.join().unwrap();
     }
@@ -54,5 +54,49 @@ mod latency_reset_tests {
         std::thread::sleep(Duration::from_millis(2));
         tx.send(Command::Silence{ts:50});
         assert!(rx.first_ns().unwrap()>first);
+    }
+}
+
+#[cfg(test)]
+mod game_start_tests {
+    use super::*;
+    #[test]
+    fn startup_wakes_on_ordered_media_without_discarding() {
+        let (tx,rx) = inbox::stream(48,352,18);
+        let wake = crate::latency::wake_packets(crate::latency::GAME,352,10);
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            for ts in 0..21 { tx.send(Command::Frame {ts,packet: vec![1]}); }
+            tx
+        });
+        let t=std::time::Instant::now();
+        assert!(rx.wait_start(Duration::from_secs(2),wake));
+        assert!(t.elapsed()<Duration::from_secs(1));
+        assert_eq!(rx.stats(),(21,0,0));
+        let tx=thread.join().unwrap();
+        assert!(rx.wait_start(Duration::from_secs(2),wake));
+        assert!(t.elapsed()<Duration::from_secs(1));
+        for expected in 0..21 {
+            assert!(matches!(rx.recv(), Ok(Command::Frame {ts,..}) if ts==expected));
+        }
+        tx.send(Command::Stop);
+        assert!(!rx.wait_start(Duration::from_secs(2),wake));
+    }
+    #[test]
+    fn game_start_wait_obeys_deadline_and_flush() {
+        let (tx,rx)=inbox::stream(48,352,18);
+        tx.send(Command::Silence{ts:0});
+        let t=std::time::Instant::now();
+        assert!(rx.wait_start(Duration::from_millis(20),Some(21)));
+        assert!(t.elapsed()>=Duration::from_millis(15));
+        let thread=std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            tx.send(Command::Flush);
+        });
+        assert!(!rx.wait_start(Duration::from_secs(2),Some(21)));
+        assert!(rx.first_ns().is_none());
+        assert!(matches!(rx.recv(),Ok(Command::Flush)));
+        assert_eq!(rx.stats().0,0);
+        thread.join().unwrap();
     }
 }

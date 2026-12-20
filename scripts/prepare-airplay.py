@@ -63,20 +63,24 @@ edit('src/player.rs','use std::sync::mpsc::{Receiver, Sender};',
      '#[path="inbox.rs"] mod inbox;\nuse inbox::{Receiver,Sender};')
 edit('src/player.rs','Sender<Command>','Sender',2)
 edit('src/player.rs','Receiver<Command>','Receiver',2)
+edit('src/player.rs','let prebuffer_packets = prebuffer_packets(&config);',
+     '''let prebuffer_packets = if sink.start_mode() == crate::latency::GAME {
+            crate::latency::game_prebuffer(config.sample_rate, config.frames_per_packet)
+        } else { prebuffer_packets(&config) };''')
 edit('src/player.rs','std::sync::mpsc::channel();',
-     'inbox::stream((config.sample_rate * 4 / config.frames_per_packet.max(1)).clamp(8,512) as usize, config.frames_per_packet, crate::latency::lead(sink.fast_start(),config.sample_rate,config.frames_per_packet));')
+     'inbox::stream((config.sample_rate * 4 / config.frames_per_packet.max(1)).clamp(8,512) as usize, config.frames_per_packet, crate::latency::lead(sink.start_mode(),config.sample_rate,config.frames_per_packet));')
 edit('src/player.rs','let _ = self.tx.send(Command::','self.tx.send(Command::',3)
 edit('src/player.rs','let _ = tx.send(Command::Stop);','tx.send(Command::Stop);')
 edit('src/player.rs','pcm: &[i16], sink: &mut dyn AudioSink)', 'pcm: &[i16], sink: &mut dyn AudioSink, rx: &Receiver)')
 edit('src/player.rs',', sink.as_mut());',', sink.as_mut(), &rx);',2)
 edit('src/player.rs','self.await_start_instant();','self.await_start_instant(rx, sink);')
 edit('src/player.rs','        sink.write(&chunk);','        if !rx.interrupted() { sink.write(&chunk); }')
-# One policy per VNC session. Keep the prebuffer, steady-state PCM and FLUSH paths.
+# One policy per VNC session. FLUSH re-arms both the media and clock limits.
 shutil.copyfile('AirPlay/latency.rs',root/'src/latency.rs')
 edit('src/lib.rs','mod player;', 'mod player;\nmod latency;')
 edit('src/sink.rs','    fn write(&mut self, pcm: &[i16]);','''    fn write(&mut self, pcm: &[i16]);
-    /// Use the experimental first-packet deadline for this sink.
-    fn fast_start(&self) -> bool { false }
+    /// Start policy for this sink. Unspecified sinks follow the sender.
+    fn start_mode(&self) -> u32 { 0 }
     /// Playback timing after a successful start or seek.
     fn start_report(&mut self, _note:&str) {}
     /// Number of resend replies and packets arriving behind playback.

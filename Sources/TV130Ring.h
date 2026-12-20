@@ -6,21 +6,24 @@
 
 // One serial decoder producer, one AVAudioSourceNode consumer. All cursors
 // count stereo frames. The producer never modifies the reader's cursor.
-enum { TV130Capacity=16384, TV130Limit=8820, TV130Prime=1764 };
+enum { TV130Capacity=16384, TV130Limit=8820, TV134GameLimit=4410, TV130Prime=1764 };
 typedef struct {
     _Atomic(uint64_t) head, tail, cutoff;
     _Atomic(uint64_t) rendered, underruns, missing, priming;
+    unsigned limit;  // immutable after the producer publishes the ring
     uint64_t applied; // consumer only
     bool running;     // consumer only
     float left[TV130Capacity], right[TV130Capacity];
 } TV130Ring;
 
-static inline void tv130Init(TV130Ring *q) {
+static inline void tv134InitRing(TV130Ring *q, bool game) {
+    q->limit=game?TV134GameLimit:TV130Limit;
     atomic_init(&q->head,0); atomic_init(&q->tail,0); atomic_init(&q->cutoff,0);
     atomic_init(&q->rendered,0); atomic_init(&q->underruns,0);
     atomic_init(&q->missing,0); atomic_init(&q->priming,0);
     q->applied=0; q->running=false;
 }
+static inline void tv130Init(TV130Ring *q) { tv134InitRing(q,false); }
 static inline unsigned tv130Queued(TV130Ring *q) {
     uint64_t r=atomic_load_explicit(&q->tail,memory_order_acquire);
     uint64_t cut=atomic_load_explicit(&q->cutoff,memory_order_acquire);
@@ -32,7 +35,7 @@ static inline void tv130Flush(TV130Ring *q) {
     atomic_store_explicit(&q->cutoff,atomic_load_explicit(&q->head,memory_order_relaxed),memory_order_release);
 }
 static inline bool tv130Push(TV130Ring *q,const int16_t *pcm,unsigned n,unsigned *peak) {
-    if(!n || n>882 || tv130Queued(q)+n>TV130Limit) return false;
+    if(!n || n>882 || tv130Queued(q)+n>q->limit) return false;
     uint64_t w=atomic_load_explicit(&q->head,memory_order_relaxed);
     if(w-atomic_load_explicit(&q->tail,memory_order_acquire)+n>TV130Capacity) return false;
     unsigned pos=(unsigned)(w%TV130Capacity);
