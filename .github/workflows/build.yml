@@ -3,6 +3,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      use_rust_cache:
+        type: boolean
+        description: "Tái sử dụng các phụ thuộc Rust trên Linux và iOS"
+        default: true
+        required: true
 permissions:
   contents: read
 env:
@@ -45,18 +51,37 @@ jobs:
             clang -std=c11 -O2 -Wall -Wextra -Werror -pthread "tests/test-$test.c" -o "$RUNNER_TEMP/test-$test"
             "$RUNNER_TEMP/test-$test"
           done
+  test-airplay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: st3fan/openairplay1
           ref: 797837d69d7fe33cb7af6cd7460931599079eaf2
           path: RAOPSource
           persist-credentials: false
-      - name: Check RAOP negotiation, ALAC decoding and end-to-end PCM handoff
+      - name: Prepare locked AirPlay workspace
         run: |
           python3 scripts/prepare-airplay.py
+      - name: Reuse Rust dependencies (optional)
+        if: (github.event_name == 'push' || inputs.use_rust_cache) && vars.DISABLE_RUST_CACHE != 'true'
+        continue-on-error: true
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "build-airplay -> target"
+          key: "receiver-v1-linux-tests-${{ runner.arch }}"
+          cache-bin: "false"
+          cache-all-crates: "false"
+          cache-workspace-crates: "false"
+          cache-on-failure: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check RAOP negotiation, ALAC decoding and end-to-end PCM handoff
+        run: |
           cargo test --locked --manifest-path build-airplay/Cargo.toml --lib --tests
   build:
-    needs: test-request
+    needs: [test-request, test-airplay]
     runs-on: macos-15
     timeout-minutes: 35
     steps:
@@ -70,10 +95,24 @@ jobs:
           ref: 797837d69d7fe33cb7af6cd7460931599079eaf2
           path: RAOPSource
           persist-credentials: false
-      - name: Build AirPlay audio receiver for ARM64
+      - name: Prepare locked AirPlay workspace
         run: |
           python3 scripts/prepare-airplay.py
           rustup target add aarch64-apple-ios
+      - name: Reuse Rust dependencies (optional)
+        if: (github.event_name == 'push' || inputs.use_rust_cache) && vars.DISABLE_RUST_CACHE != 'true'
+        continue-on-error: true
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "build-airplay -> target"
+          key: "receiver-v1-ios-arm64-15-xcode16.4-${{ runner.arch }}"
+          cache-bin: "false"
+          cache-all-crates: "false"
+          cache-workspace-crates: "false"
+          cache-on-failure: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build AirPlay audio receiver for ARM64
+        run: |
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --release --locked --manifest-path build-airplay/Cargo.toml --target aarch64-apple-ios
           xcrun lipo build-airplay/target/aarch64-apple-ios/release/libopenairplay1.a -verify_arch arm64
       - name: Fetch pinned VNC dependency
@@ -126,7 +165,7 @@ jobs:
       - name: Build unsigned app
         run: |
           set -o pipefail
-          xcodebuild -project TrollVNCReceiver.xcodeproj -scheme TrollVNCReceiver -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build 2>&1 | tee diagnostics/build.log
+          xcodebuild -project TrollVNCReceiver.xcodeproj -scheme TrollVNCReceiver -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build 2>&1 | tee diagnostics/build.log
       - name: Package and verify
         run: |
           mkdir -p Payload artifacts
