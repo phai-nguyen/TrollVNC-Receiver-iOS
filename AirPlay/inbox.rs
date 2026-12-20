@@ -13,25 +13,41 @@ struct State {
     stopped: bool,
     drops: u32,
     lost: u32,
+    first_ns: Option<u64>,
+    resend_replies: u32,
+    late: u32,
 }
 struct Shared {
     state: Mutex<State>,
     ready: Condvar,
     limit: usize,
+    frames: u32,
+    lead: usize,
 }
 #[derive(Clone)]
 pub(super) struct Sender(Arc<Shared>);
 pub(super) struct Receiver(Arc<Shared>);
 
+#[cfg(test)]
 pub(super) fn channel(limit: usize) -> (Sender, Receiver) {
+    stream(limit, 352, crate::jitter::MAX_LEAD)
+}
+pub(super) fn stream(limit: usize, frames: u32, lead: usize) -> (Sender, Receiver) {
     let shared = Arc::new(Shared {
         state: Mutex::default(),
         ready: Condvar::new(),
-        limit,
+        limit, frames, lead,
     });
     (Sender(shared.clone()), Receiver(shared))
 }
 impl Sender {
+    pub(super) fn lead(&self) -> usize { self.0.lead }
+    pub(super) fn network(&self, reply: bool, late: bool) {
+        if !reply && !late { return; }
+        let mut s = self.0.state.lock().unwrap();
+        s.resend_replies = s.resend_replies.saturating_add(reply as u32);
+        s.late = s.late.saturating_add(late as u32);
+    }
     pub(super) fn send(&self, cmd: Command) {
         let mut s = self.0.state.lock().unwrap();
         if s.stopped {
@@ -44,9 +60,11 @@ impl Sender {
             }
             Command::Flush => {
                 s.queue.clear();
+                s.first_ns = None;
                 s.flush = true;
             }
             _ => {
+                s.first_ns.get_or_insert_with(crate::clock::now_ns);
                 if matches!(cmd, Command::Silence { .. }) {
                     s.lost = s.lost.saturating_add(1);
                 }
@@ -65,6 +83,13 @@ impl Sender {
     }
 }
 impl Receiver {
+    pub(super) fn lead(&self) -> usize { self.0.lead }
+    pub(super) fn frames(&self) -> u32 { self.0.frames }
+    pub(super) fn first_ns(&self) -> Option<u64> { self.0.state.lock().unwrap().first_ns }
+    pub(super) fn network(&self) -> (u32,u32) {
+        let s = self.0.state.lock().unwrap();
+        (s.resend_replies,s.late)
+    }
     pub(super) fn stats(&self) -> (u32, u32, u32) {
         let s = self.0.state.lock().unwrap();
         (s.queue.len() as u32, s.drops, s.lost)

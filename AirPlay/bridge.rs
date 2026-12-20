@@ -9,6 +9,7 @@ type Callback = extern "C" fn(usize, u32, u32, u32, *const u8, usize) -> i32;
 
 #[derive(Clone, Copy)]
 struct Host {
+    fast: bool,
     ctx: usize,
     notify: Callback,
 }
@@ -18,6 +19,13 @@ impl Host {
     }
 }
 impl AudioSink for Host {
+    fn fast_start(&self) -> bool { self.fast }
+    fn start_report(&mut self, message: &str) {
+        (self.notify)(self.ctx, 9, 0, 0, message.as_ptr(), message.len());
+    }
+    fn network_report(&mut self, replies: u32, late: u32) {
+        self.signal(10, replies, late);
+    }
     fn write(&mut self, pcm: &[i16]) {
         // Split the initial prebuffer into bounded writes. Only this dedicated
         // player thread waits for hardware. RTSP and RFB never wait on PCM.
@@ -91,8 +99,8 @@ async fn run(host: Host, local: Ipv4Addr, peer: Ipv4Addr, id: u64) -> std::io::R
 }
 
 #[no_mangle]
-pub extern "C" fn tv129_run(ctx: usize, local: u32, peer: u32, id: u64, notify: Callback) -> i32 {
-    let host = Host { ctx, notify };
+pub extern "C" fn tv129_run(ctx: usize, local: u32, peer: u32, id: u64, fast: u32, notify: Callback) -> i32 {
+    let host = Host { ctx, notify, fast: fast == 1 };
     std::panic::catch_unwind(|| {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -110,6 +118,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{TcpStream, UdpSocket};
     use std::sync::atomic::{AtomicBool, AtomicU16, Ordering::*};
+    static POLICY: AtomicU16 = AtomicU16::new(0);
     static PORT: AtomicU16 = AtomicU16::new(0);
     static STOP: AtomicBool = AtomicBool::new(false);
     static SOUND: AtomicBool = AtomicBool::new(false);
@@ -133,6 +142,14 @@ mod tests {
             }
             5 => FLUSH.store(true, SeqCst),
             6 => ENDED.store(true, SeqCst),
+            9 => {
+                let note=unsafe { std::slice::from_raw_parts(p,n) };
+                let note=String::from_utf8_lossy(note);
+                let policy=if note.starts_with("mode=fast450 framesPerPacket=4096 maxLead=3 ") {2}
+                    else if note.starts_with("mode=sync framesPerPacket=4096 maxLead=128 ") {1}
+                    else {0};
+                POLICY.store(policy,SeqCst);
+            }
             _ => {}
         }
         (!STOP.load(SeqCst)) as i32
@@ -196,9 +213,18 @@ mod tests {
 
     #[test]
     fn vnc_bridge_pcm_flush_teardown() {
+        // Exercise both per-connection policies without concurrent use of the test callback.
+        for fast in [0u32,1] {
+            PORT.store(0,SeqCst);
+            POLICY.store(0,SeqCst);
+            for flag in [&STOP,&SOUND,&FLUSH,&READY,&ENDED] { flag.store(false,SeqCst); }
+            handoff(fast);
+        }
+    }
+    fn handoff(fast:u32) {
         let ip = Ipv4Addr::LOCALHOST;
         let t =
-            std::thread::spawn(move || tv129_run(0, ip.into(), ip.into(), 0x020000000099, recv));
+            std::thread::spawn(move || tv129_run(0, ip.into(), ip.into(), 0x020000000099, fast, recv));
         wait(|| PORT.load(SeqCst) > 0);
         let mut tcp = TcpStream::connect((ip, PORT.load(SeqCst))).unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -231,6 +257,7 @@ mod tests {
             udp.send_to(&packet, (ip, port)).unwrap();
         }
         wait(|| SOUND.load(SeqCst));
+        assert_eq!(POLICY.load(SeqCst),1 + fast as u16);
         request(&mut tcp,"FLUSH rtsp://127.0.0.1/1 RTSP/1.0\r\nCSeq: 4\r\nRTP-Info: seq=109;rtptime=40960\r\n\r\n");
         wait(|| FLUSH.load(SeqCst));
         request(

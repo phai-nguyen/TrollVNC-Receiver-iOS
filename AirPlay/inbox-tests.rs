@@ -32,3 +32,27 @@ mod inbox_tests {
         th.join().unwrap();
     }
 }
+
+#[cfg(test)]
+mod latency_reset_tests {
+    use super::*;
+    #[test]
+    fn new_epoch_after_flush_uses_its_own_first_packet() {
+        let (tx,rx)=inbox::stream(8,352,43);
+        assert_eq!(tx.lead(),43);
+        assert!(rx.first_ns().is_none());
+        tx.send(Command::Silence{ts:0});
+        let first=rx.first_ns().unwrap();
+        tx.send(Command::Silence{ts:352});
+        assert_eq!(rx.first_ns(),Some(first));
+        tx.network(true,false);
+        tx.network(true,true);
+        assert_eq!(rx.network(),(2,1));
+        tx.send(Command::Flush);
+        assert!(rx.first_ns().is_none());
+        assert!(matches!(rx.recv(),Ok(Command::Flush)));
+        std::thread::sleep(Duration::from_millis(2));
+        tx.send(Command::Silence{ts:50});
+        assert!(rx.first_ns().unwrap()>first);
+    }
+}

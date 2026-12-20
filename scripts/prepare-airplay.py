@@ -64,15 +64,51 @@ edit('src/player.rs','use std::sync::mpsc::{Receiver, Sender};',
 edit('src/player.rs','Sender<Command>','Sender',2)
 edit('src/player.rs','Receiver<Command>','Receiver',2)
 edit('src/player.rs','std::sync::mpsc::channel();',
-     'inbox::channel((config.sample_rate * 4 / config.frames_per_packet.max(1)).clamp(8,512) as usize);')
+     'inbox::stream((config.sample_rate * 4 / config.frames_per_packet.max(1)).clamp(8,512) as usize, config.frames_per_packet, crate::latency::lead(sink.fast_start(),config.sample_rate,config.frames_per_packet));')
 edit('src/player.rs','let _ = self.tx.send(Command::','self.tx.send(Command::',3)
 edit('src/player.rs','let _ = tx.send(Command::Stop);','tx.send(Command::Stop);')
 edit('src/player.rs','pcm: &[i16], sink: &mut dyn AudioSink)', 'pcm: &[i16], sink: &mut dyn AudioSink, rx: &Receiver)')
 edit('src/player.rs',', sink.as_mut());',', sink.as_mut(), &rx);',2)
-edit('src/player.rs','self.await_start_instant();','self.await_start_instant(rx);')
+edit('src/player.rs','self.await_start_instant();','self.await_start_instant(rx, sink);')
 edit('src/player.rs','        sink.write(&chunk);','        if !rx.interrupted() { sink.write(&chunk); }')
-edit('src/player.rs','fn await_start_instant(&self)', 'fn await_start_instant(&self, rx: &Receiver)')
-edit('src/player.rs','std::thread::sleep(Duration::from_nanos(wait));','rx.wait_start(Duration::from_nanos(wait));')
+# One policy per VNC session. Keep the prebuffer, steady-state PCM and FLUSH paths.
+shutil.copyfile('AirPlay/latency.rs',root/'src/latency.rs')
+edit('src/lib.rs','mod player;', 'mod player;\nmod latency;')
+edit('src/sink.rs','    fn write(&mut self, pcm: &[i16]);','''    fn write(&mut self, pcm: &[i16]);
+    /// Use the experimental first-packet deadline for this sink.
+    fn fast_start(&self) -> bool { false }
+    /// Playback timing after a successful start or seek.
+    fn start_report(&mut self, _note:&str) {}
+    /// Number of resend replies and packets arriving behind playback.
+    fn network_report(&mut self, _replies:u32, _late:u32) {}''')
+player=(root/'src/player.rs').read_text()
+start=player.index('    /// Hold the first chunk')
+end=player.index('    fn reset(&mut self)', start)
+edit('src/player.rs',player[start:end],Path('AirPlay/start.inc.rs').read_text())
+edit('src/player.rs','impl PlayerSender {','''impl PlayerSender {
+    pub(crate) fn max_lead(&self) -> usize { self.tx.lead() }
+    pub(crate) fn network(&self, reply:bool, late:bool) { self.tx.network(reply,late); }''')
+edit('src/clock.rs','pub struct ClockModel {','pub struct ClockModel {\n    pub(crate) sync_lead: Option<u32>,')
+edit('src/clock.rs','            anchor: None,','            anchor: None,\n            sync_lead: None,')
+edit('src/session.rs','''            clock
+                .lock()
+                .unwrap()
+                .set_anchor(sync.remote_time_ns, sync.rtp_at_dac);''','''            let mut model = clock.lock().unwrap();
+            model.sync_lead = Some(sync.rtp_current.wrapping_sub(sync.rtp_at_dac));
+            model.set_anchor(sync.remote_time_ns, sync.rtp_at_dac);''')
+edit('src/session.rs','    let mut jitter = JitterBuffer::default();','''    let lead = player.as_ref().map_or(crate::jitter::MAX_LEAD, PlayerSender::max_lead);
+    let mut jitter = JitterBuffer::new(lead);''')
+edit('src/jitter.rs','    fn slot(seq: u16) -> usize {','''    pub(crate) fn is_late(&self, seq:u16) -> bool {
+        self.next_seq.is_some_and(|next| seq_diff(seq,next)<0)
+    }
+    fn slot(seq: u16) -> usize {''')
+for marker,reply in [('datagram = inbox.resends.recv()', 'false'),('_ = service.tick()', 'true')]:
+    old='''                jitter.insert(packet.sequence, frame);
+                drain_deliveries(&mut jitter, &player, &observer, anchor, frames_per_packet);
+            }
+            '''+marker
+    edit('src/session.rs',old,'''                if let Some(p) = &player { p.network('''+reply+''',jitter.is_late(packet.sequence)); }
+'''+old)
 # Distinguish loss concealment, inbox overflow and ALAC failures from device starvation.
 edit('src/sink.rs','    fn flush(&mut self);','''    fn flush(&mut self);
     /// Receiver diagnostics for jitter loss, queue pressure and decode errors.
@@ -83,6 +119,8 @@ edit('src/player.rs','    while let Ok(command)', '''    let mut errors=0u32;
         let (queued,dropped,lost)=rx.stats();
         let ms=queued as u64 * config.frames_per_packet as u64 * 1000 / config.sample_rate as u64;
         sink.diagnostics(ms as u32,dropped,lost,errors);
+        let (replies,late)=rx.network();
+        sink.network_report(replies,late);
     };
     while let Ok(command)''')
 edit('src/player.rs','        match command {','''        calls=calls.wrapping_add(1);

@@ -6,12 +6,14 @@
 #import <stdatomic.h>
 #import "TVLAN.h"
 #import "TV130Ring.h"
+#import "TV132Probe.h"
 
 // The source block retains only this storage, never the engine or receiver.
 // A route restart creates new storage so late callbacks cannot read new PCM.
 @interface TV130Storage : NSObject {
 @public
     TV130Ring ring;
+    TV132Probe probe;
 }
 @end
 @implementation TV130Storage
@@ -20,13 +22,15 @@
 // The Rust runtime owns the listener, network tasks, clock and ALAC worker.
 // Only the ALAC worker blocks for output. No audio is carried inside RFB.
 typedef int32_t (*TV129Callback)(uintptr_t,uint32_t,uint32_t,uint32_t,const uint8_t *,size_t);
-extern int32_t tv129_run(uintptr_t,uint32_t,uint32_t,uint64_t,TV129Callback);
+extern int32_t tv129_run(uintptr_t,uint32_t,uint32_t,uint64_t,uint32_t,TV129Callback);
 
 @interface TV129Receiver : NSObject {
     atomic_bool _ended;
     uint64_t _rendered, _missing, _underruns, _priming, _discarded;
     uint64_t _reportAt, _renderAt, _setupAt;
     unsigned _backlogMs, _packetDrops, _lost, _decodeErrors, _flushes;
+    uint64_t _releaseAt;
+    unsigned _replies, _late;
     unsigned _interface;
     DNSServiceRef _service; // main queue
     void (^_log)(NSString *);
@@ -41,6 +45,7 @@ extern int32_t tv129_run(uintptr_t,uint32_t,uint32_t,uint64_t,TV129Callback);
     uint64_t _pcm, _last, _nextReport, _nextRetry;
     unsigned _peak, _timeouts;
 }
+@property(nonatomic) BOOL fastStart;
 - (BOOL)start:(rfbClient *)client log:(void (^)(NSString *))log state:(void (^)(NSString *))state;
 - (void)stop;
 - (void)published:(DNSServiceErrorType)error;
@@ -89,9 +94,9 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
     _state(@"Đang mở loa AirPlay…");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         // This block retains self until every Rust callback has finished.
-        int err=tv129_run((uintptr_t)(__bridge void *)self,ntohl(own.s_addr),ntohl(peer.s_addr),device,tv129Event);
+        int err=tv129_run((uintptr_t)(__bridge void *)self,ntohl(own.s_addr),ntohl(peer.s_addr),device,self.fastStart ? 1u : 0u,tv129Event);
         if (err && !atomic_load(&self->_ended)) {
-            self->_log([NSString stringWithFormat:@"v0.3.31 RAOP phase=listenerError code=%d",err]);
+            self->_log([NSString stringWithFormat:@"v0.3.32 RAOP phase=listenerError code=%d",err]);
             self->_state(@"Không mở được loa AirPlay · Xem nhật ký");
         }
         [self stop];
@@ -101,11 +106,11 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
 - (void)published:(DNSServiceErrorType)error {
     if (atomic_load(&_ended)) return;
     if (error) {
-        _log([NSString stringWithFormat:@"v0.3.31 RAOP phase=bonjourError code=%d",error]);
+        _log([NSString stringWithFormat:@"v0.3.32 RAOP phase=bonjourError code=%d",error]);
         _state(@"Lỗi tìm loa · Kiểm tra quyền Mạng cục bộ");
         [self stop];
     } else {
-        _log(@"v0.3.31 RAOP phase=published | Loa TrollVNC A14 đã sẵn sàng");
+        _log(@"v0.3.32 RAOP phase=published | Loa TrollVNC A14 đã sẵn sàng");
         _state(@"Chọn TrollVNC A14 trong ô phát nhạc trên A11");
     }
 }
@@ -165,6 +170,8 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
         if (_format && [_engine.outputNode outputFormatForBus:0].channelCount) {
             TV130Storage *storage=[TV130Storage new];
             tv130Init(&storage->ring);
+            tv132Init(&storage->probe);
+            tv132Arm(&storage->probe,_releaseAt);
             _storage=storage;
             _source=[[AVAudioSourceNode alloc] initWithFormat:_format
                 renderBlock:^OSStatus(BOOL *silent, const AudioTimeStamp *time,
@@ -177,7 +184,10 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
                     if (!ch[i].mData || ch[i].mNumberChannels!=1 ||
                         ch[i].mDataByteSize<frames*sizeof(float)) return -50;
                 }
+                TV132Tokens t=tv132Read(&storage->probe);
                 unsigned copied=tv130Pull(&storage->ring,ch[0].mData,ch[1].mData,frames);
+                if (copied && ((t.pull|t.signal)&TV132_PENDING))
+                    tv132Observe(&storage->probe,t,ch[0].mData,ch[1].mData,copied,tvLANNow());
                 if (silent) *silent=(copied==0);
                 return 0;
             }];
@@ -188,7 +198,7 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
             if ([_engine startAndReturnError:&error]) {
                 _nextRetry=0;
                 _reportAt=tvLANNow(); _renderAt=_rendered;
-                _log([NSString stringWithFormat:@"v0.3.31 RAOP phase=output mode=pull route=%@ latencyMs=%.1f ioMs=%.1f hwHz=%.0f setupMs=%.1f",
+                _log([NSString stringWithFormat:@"v0.3.32 RAOP phase=output mode=pull route=%@ latencyMs=%.1f ioMs=%.1f hwHz=%.0f setupMs=%.1f",
                     session.currentRoute.outputs.firstObject.portType,session.outputLatency*1000,
                     session.IOBufferDuration*1000,session.sampleRate,(_reportAt-_setupAt)/1000.]);
                 return YES;
@@ -197,7 +207,7 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
     }
     [self releaseOutput];
     _nextRetry=now+2000000;
-    _log([NSString stringWithFormat:@"v0.3.31 RAOP phase=outputError code=%ld",(long)error.code]);
+    _log([NSString stringWithFormat:@"v0.3.32 RAOP phase=outputError code=%ld",(long)error.code]);
     _state(@"Đã nhận tiếng · Chưa mở được loa");
     return NO;
 }
@@ -207,10 +217,12 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
     uint64_t underruns=_underruns+(q?atomic_load(&q->underruns):0);
     uint64_t missing=_missing+(q?atomic_load(&q->missing):0);
     uint64_t priming=_priming+(q?atomic_load(&q->priming):0);
+    TV132Tokens observed=_storage ? tv132Read(&_storage->probe) : (TV132Tokens){0};
     double rate=_reportAt && now>_reportAt ? (rendered-_renderAt)*1000000./(now-_reportAt) : 0;
-    _log([NSString stringWithFormat:@"v0.3.31 RAOP phase=%@ pcmFrames=%llu renderedFrames=%llu renderRate=%.0f pcmQueueMs=%.1f alacQueueMs=%u underruns=%llu missingFrames=%llu primingFrames=%llu discardedPCM=%llu packetDrops=%u lostPackets=%u decodeErrors=%u flushes=%u peak=%u gain=%.3f stalls=%u",
+    _log([NSString stringWithFormat:@"v0.3.32 RAOP phase=%@ pcmFrames=%llu renderedFrames=%llu renderRate=%.0f pcmQueueMs=%.1f alacQueueMs=%u underruns=%llu missingFrames=%llu primingFrames=%llu discardedPCM=%llu packetDrops=%u lostPackets=%u decodeErrors=%u flushes=%u peak=%u gain=%.3f stalls=%u resendReplies=%u latePackets=%u releaseToPullMs=%.1f releaseToSignalMs=%.1f",
           phase,_pcm,rendered,rate,q?tv130Queued(q)/44.1:0.,_backlogMs,underruns,missing,priming,
-          _discarded,_packetDrops,_lost,_decodeErrors,_flushes,_peak,_gain,_timeouts]);
+          _discarded,_packetDrops,_lost,_decodeErrors,_flushes,_peak,_gain,_timeouts,_replies,_late,
+          tv132Since(observed.pull,_releaseAt),tv132Since(observed.signal,_releaseAt)]);
     _reportAt=now; _renderAt=rendered;
 }
 - (void)event:(unsigned)kind value:(unsigned)a aux:(unsigned)b {
@@ -235,11 +247,11 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
         case 2:
             _stream=YES; _waiting=YES; _last=0; _nextReport=now+1000000;
             if (_storage) [self releaseOutput];
-            _setupAt=now;
+            _setupAt=now; _releaseAt=0; _replies=_late=0;
             _rendered=_underruns=_missing=_priming=_discarded=_reportAt=_renderAt=0;
             _backlogMs=_packetDrops=_lost=_decodeErrors=_flushes=0;
             _pcm=0; _peak=0; _timeouts=0;
-            _log([NSString stringWithFormat:@"v0.3.31 RAOP phase=setup codec=ALAC rate=%u channels=%u",a,b]);
+            _log([NSString stringWithFormat:@"v0.3.32 RAOP phase=setup codec=ALAC rate=%u channels=%u mode=%@",a,b,self.fastStart?@"fast450":@"sync"]);
             _state(@"AirPlay · Đã kết nối, chờ tiếng");
             break;
         case 3:
@@ -253,7 +265,11 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
             _flushes++;
             _last=0; _peak=0; _waiting=YES;
             _state(@"AirPlay · Chờ phát tiếp");
-            [self report:@"flush"]; break;
+            [self report:@"flush"];
+            _releaseAt=0;
+            if (_storage) tv132Arm(&_storage->probe,0);
+            break;
+        case 10: _replies=a; _late=b; break;
         case 7: _backlogMs=a; _packetDrops=b; break;
         case 8: _lost=a; _decodeErrors=b; break;
         case 6:
@@ -298,6 +314,17 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
     if (kind==1) {
         NSString *records=[[NSString alloc] initWithBytes:data length:len encoding:NSUTF8StringEncoding];
         dispatch_async(dispatch_get_main_queue(),^{[self advertise:records port:(uint16_t)a];});
+    } else if (kind==9 && data && len && len<1024) {
+        // Copy the worker-owned string before returning to Rust. This block
+        // precedes its first synchronous writePCM on the same serial queue.
+        uint64_t released=tvLANNow();
+        NSString *note=[[NSString alloc] initWithBytes:data length:len encoding:NSUTF8StringEncoding];
+        dispatch_async(_audio,^{
+            if (atomic_load(&self->_ended) || !self->_stream) return;
+            self->_releaseAt=released;
+            if (self->_storage) tv132Arm(&self->_storage->probe,released);
+            self->_log([NSString stringWithFormat:@"v0.3.32 RAOP phase=start %@ flushes=%u",note,self->_flushes]);
+        });
     } else if (kind==4) {
         if (data && tv129Valid(len)) [self writePCM:(const int16_t *)data frames:(unsigned)(len/4)];
     } else {

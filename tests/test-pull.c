@@ -1,4 +1,5 @@
 #include "../Sources/TV130Ring.h"
+#include "../Sources/TV132Probe.h"
 #include <assert.h>
 #include <stdio.h>
 #include <pthread.h>
@@ -81,7 +82,31 @@ static void concurrent(void) {
     assert(!pthread_join(th,NULL) && !tv130Queued(&ring));
     assert(!ring.underruns);
 }
+static void probe(void) {
+    TV132Probe p;
+    tv132Init(&p);
+    float left[4]={0},right[4]={0};
+    tv132Arm(&p,1000);
+    TV132Tokens stale=tv132Read(&p);
+    tv132Observe(&p,stale,left,right,0,1400);
+    assert(tv132Since(tv132Read(&p).pull,1000)<0);
+    tv132Observe(&p,stale,left,right,4,2000);
+    assert(tv132Since(tv132Read(&p).pull,1000)==1);
+    assert(tv132Since(tv132Read(&p).signal,1000)<0);
+    right[3]=0.5f;
+    tv132Observe(&p,tv132Read(&p),left,right,4,3000);
+    assert(tv132Since(tv132Read(&p).signal,1000)==2);
+    tv132Arm(&p,0);
+    tv132Arm(&p,4000);
+    tv132Observe(&p,stale,left,right,4,5000);
+    assert(tv132Since(tv132Read(&p).signal,4000)<0);
+    tv132Observe(&p,tv132Read(&p),left,right,4,6000);
+    assert(tv132Since(tv132Read(&p).pull,4000)==2);
+    assert(tv132Since(tv132Read(&p).signal,4000)==2);
+    puts("PASS mixer probe, silence, signal and stale render across FLUSH");
+}
 int main(void) {
+    probe();
     transitions(); steady(); concurrent();
     puts("PASS bounded PCM, prime, re-prime, zero-fill, FLUSH, concurrent wraparound");
 }
