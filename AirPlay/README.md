@@ -1,10 +1,10 @@
-# Receiver v0.3.32 · Hai chế độ AirPlay
+# Receiver v0.3.33 · Hai chế độ AirPlay
 
-Use Server V10.29.2 (also compatible with V10.29 and V10.29.1) on the sending phone. Enable **Nhận AirPlay từ A11** on the receiving phone before a password-authenticated Wi-Fi session. Keep Receiver in the foreground. In the A11 Control Center's **Now Playing** panel select **TrollVNC A14** as the only speaker. To revert, select iPhone. Do not start screen mirroring or a ReplayKit broadcast.
+Use Server V10.29.2 (also compatible with V10.29 and V10.29.1) on the sending phone. **Nhận AirPlay từ A11** is on by default. You can switch it off before connecting. The listener starts only after a compatible Wi-Fi session passes VNC password authentication. Keep Receiver in the foreground. In the A11 Control Center's **Now Playing** panel select **TrollVNC A14** as the only speaker. To revert, select iPhone. Do not start screen mirroring or a ReplayKit broadcast.
 
 ## Chọn chế độ trước khi kết nối
 
-Trong **Cài đặt**, bật **Nhận AirPlay từ A11**, chọn một chế độ rồi kết nối. Để đổi chế độ, ngắt kết nối VNC rồi kết nối lại. Trên A11, chọn loa **TrollVNC A14** trong ô phát nhạc.
+Khi mở ứng dụng, **Nhận AirPlay từ A11** đã bật sẵn. Trong **Cài đặt**, chọn chế độ hoặc tắt nhận tiếng trước khi kết nối. Để đổi chế độ, ngắt kết nối VNC rồi kết nối lại. Trên A11, chọn loa **TrollVNC A14** trong ô phát nhạc.
 
 - **Đồng bộ** là mặc định. Hẹn giờ theo A11 nếu có đủ dữ liệu đồng hồ, giữ giới hạn chờ 2 giây sau khi nạp và ngưỡng 128 gói khi thiếu dữ liệu. Nếu chưa có mốc đồng bộ, bắt đầu ngay sau khi nạp.
 - **Trễ thấp · 450 ms** dành cho thử nghiệm điều khiển và chơi game. Tính từ lúc gói âm thanh đầu tiên vào hàng đợi theo thứ tự đến lúc chuyển PCM cho đầu ra. Khoảng nạp xấp xỉ 200 ms nằm trong 450 ms. Khi đã quá mốc, phát ngay khi đủ dữ liệu. FLUSH khi tua sẽ bỏ mốc cũ. Thời gian nghe thực tế còn phụ thuộc máy gửi, mạng và đầu ra iOS.
@@ -26,7 +26,7 @@ Giữ cùng cảnh, loa, Wi-Fi, độ phân giải và bitrate. Mỗi chế đ�
 ## Scope
 
 - Classic AirPlay (RAOP) ALAC stereo at 44.1 kHz. No AirPlay 2, video receiver, HLS or DRM support. Sender support, hotspot discovery and A/V sync require on-device testing.
-- Independent from the existing H.264 and input queues. The opt-in listener binds to the local VNC IPv4 interface and filters RTSP, media, timing and control by peer IP. IP filtering is not cryptographic identity. Use only on a trusted LAN. VNC passwords are not forwarded to AirPlay.
+- Independent from the existing H.264 and input queues. The listener binds to the local VNC IPv4 interface and filters RTSP, media, timing and control by peer IP. IP filtering is not cryptographic identity. Use only on a trusted LAN. VNC passwords are not forwarded to AirPlay.
 - The source node pulls stereo PCM from a ring as the mixer requests frames. One decoder worker writes to the ring. The render block never waits for a completion handler or dispatches work. Silence fills a short read. Playback re-primes at 1,764 frames (40 ms) with a ceiling of 8,820 PCM frames (200 ms). These limits describe the PCM queue only.
 - The network layer still reorders RTP and requests missing packets, then applies the selected start policy after prebuffering. The ALAC inbox holds up to roughly four seconds (maximum 512 packets) to accommodate sender lead. A full inbox discards its oldest media. FLUSH clears pending packets, interrupts the initial clock wait and invalidates queued PCM on the next render pass. An ordinary metadata change alone does not trigger a seek.
 - The Android reference [audio engine](https://github.com/jqssun/android-airplay-server/blob/a46cca0a6a1274e9e33c0e750f0f1c1eb1d881ea/app/src/main/cpp/audio_engine.cpp) separates decode, timestamp buffering and device output. [Oboe pulls samples](https://github.com/jqssun/android-airplay-server/blob/a46cca0a6a1274e9e33c0e750f0f1c1eb1d881ea/app/src/main/cpp/audio_output.h) from a [timeline buffer](https://github.com/jqssun/android-airplay-server/blob/a46cca0a6a1274e9e33c0e750f0f1c1eb1d881ea/app/src/main/cpp/timeline_buffer.h). This iOS implementation uses AVAudioSourceNode and keeps the existing H.264 session independent. Continuous clock drift correction and shared video timestamps remain outside this build.
