@@ -191,7 +191,97 @@ static void adaptive(void) {
     puts("PASS game150 burst detection, bounded refill, decay, FLUSH and legacy isolation");
 }
 
+// 44.1 kHz virtual speaker. Arrivals are ALAC packets of 352 frames, the
+// decoder is limited by the actual PCM ring. A network report every 32
+// packets carries only the residual compressed backlog.
+static unsigned backlogTrace(unsigned extraPackets, bool game150, unsigned burst) {
+    if(game150) tv135InitAdaptive(&ring); else tv134InitRing(&ring,true);
+    uint64_t in=0,consumed=0,output=0,next=32*352;
+    unsigned peak=0;
+    for (unsigned i=0; i<1200; ++i) {
+        uint64_t arrived=(19+extraPackets)*352ULL + (output/(burst*352))*(burst*352);
+        while(in+352<=arrived && feed(in,352)) {
+            in+=352;
+            if(in>=next) {
+                next+=32*352;
+                tv136Backlog(&ring,(unsigned)((arrived-in)*1000/44100));
+            }
+        }
+        unsigned n=(unsigned)((i+1)*4704ULL/5-output);
+        uint64_t start=ring.tail;
+        assert(tv130Pull(&ring,l,r,n)==n);
+        unsigned used=(unsigned)(ring.tail-start);
+        assert(used>=n && used<=n+(2*n+99)/100);
+        assert(ring.recovery.speed<=2);
+        if(ring.recovery.speed>peak) peak=ring.recovery.speed;
+        // Exercise wraps and stereo alignment on the interpolating path.
+        for(unsigned j=0;j<n;++j) {
+            unsigned offset=j*used/n, fraction=j*used%n;
+            float a=(1+(consumed+offset)%30000)/32768.f;
+            float b=(1+(consumed+offset+1)%30000)/32768.f;
+            float d=l[j]-(a+(b-a)*((float)fraction/n));
+            assert(d<0.000001f && d>-0.000001f && r[j]==-l[j]);
+        }
+        output+=n; consumed+=used;
+        assert(in-consumed==tv130Queued(&ring));
+        assert(ring.rendered==output && ring.recovery.saved==consumed-output);
+        if(output<2*44100) assert(!ring.recovery.saved);
+    }
+    assert(!ring.underruns && !ring.recovery.speed);
+    unsigned remaining=(unsigned)(((19+extraPackets)*352ULL+output-consumed)*1000/44100);
+    if(!game150 || !extraPackets) assert(!peak && !ring.recovery.saved && !ring.recovery.starts);
+    else assert(peak==2 && ring.recovery.starts && remaining>=125 && remaining<=185);
+    printf("PASS adaptive=%u burst=%u initial=%.1f ms final=%u ms recovered=%.1f ms underruns=0\n",
+           (unsigned)game150,burst,(19+extraPackets)*352/44.1,remaining,ring.recovery.saved/44.1);
+    return remaining;
+}
+static void runRecovery(unsigned ms, unsigned chunks, bool report) {
+    for(unsigned i=0;i<chunks;++i) {
+        while(feed(ring.head,352)) {}
+        if(report && i%20==0) tv136Backlog(&ring,ms);
+        assert(tv130Pull(&ring,l,r,441)==441);
+    }
+}
+static void recovery(void) {
+    backlogTrace(0,true,1);
+    backlogTrace(23,true,1);
+    backlogTrace(23,true,4);
+    backlogTrace(23,false,1);
+    tv135InitAdaptive(&ring);
+    runRecovery(55,240,true);
+    assert(!ring.recovery.starts);
+    runRecovery(230,19,true);
+    assert(!ring.recovery.starts); // one observation is insufficient
+    runRecovery(230,40,true);
+    assert(ring.recovery.speed==2 && ring.recovery.saved);
+    runRecovery(0,80,false); // stale estimates cannot drain PCM
+    assert(!ring.recovery.speed);
+    runRecovery(230,240,true);
+    assert(ring.recovery.speed==2);
+    tv135Network(&ring,0,0,1);
+    runRecovery(230,1,true);
+    assert(!ring.recovery.speed);
+    runRecovery(230,150,true);
+    assert(!ring.recovery.speed);
+    runRecovery(230,90,true);
+    assert(ring.recovery.speed==2);
+    tv130Flush(&ring);
+    assert(!tv130Pull(&ring,l,r,441));
+    assert(!ring.recovery.speed && !ring.recovery.snapshot);
+    runRecovery(230,240,true);
+    assert(ring.recovery.speed==2);
+    unsigned left=tv130Queued(&ring);
+    while(left>3000) {
+        assert(tv130Pull(&ring,l,r,941)==941);
+        left=tv130Queued(&ring);
+    }
+    assert(tv130Pull(&ring,l,r,2048)==(left<2048?left:2048));
+    assert(!ring.recovery.speed && tv130Queued(&ring)==(left<2048?0:left-2048));
+    puts("PASS recovery hysteresis, freshness, loss, FLUSH and PCM reserve");
+}
+
 int main(void) {
+    recovery();
     adaptive();
     game();
     probe();

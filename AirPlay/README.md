@@ -1,4 +1,4 @@
-# Receiver v0.3.35 · Bốn chế độ AirPlay
+# Receiver v0.3.36 · Bốn chế độ AirPlay
 
 Use Server V10.29.2 (also compatible with V10.29 and V10.29.1) on the sending phone. **Nhận AirPlay từ A11** is on by default. You can switch it off before connecting. The listener starts only after a compatible Wi-Fi session passes VNC password authentication. Keep Receiver in the foreground. In the A11 Control Center's **Now Playing** panel select **TrollVNC A14** as the only speaker. To revert, select iPhone. Do not start screen mirroring or a ReplayKit broadcast.
 
@@ -23,7 +23,13 @@ Khi đang phát, mỗi đợt báo cáo của bộ giải mã (thường sau 32 
 | 1 | 140 ms | 80 ms |
 | 2 | 180 ms | 120 ms |
 
-Khi còn âm thanh, bộ trộn tiếp tục phát bình thường, cho phép giải mã trước nhiều hơn nếu có sẵn dữ liệu. Chỉ khi đã hụt âm thanh mới chờ nạp lại. Sau mỗi 10 giây phát ổn định, ngưỡng giảm một nấc. Phần đã đệm tiếp tục phát đến hết. Việc giảm ngưỡng không tự xóa độ trễ đã tích lũy. Lệnh FLUSH khi tua đặt lại mức ở lần lấy mẫu tiếp theo. Phiên âm thanh mới bắt đầu từ mức 0. Các mức này chỉ áp dụng cho PCM và không cộng thêm vào mốc khởi động.
+Khi còn âm thanh, bộ trộn tiếp tục phát bình thường, cho phép giải mã trước nhiều hơn nếu có sẵn dữ liệu. Chỉ khi đã hụt âm thanh mới chờ nạp lại. Sau mỗi 10 giây phát ổn định, ngưỡng giảm một nấc. Bộ trộn theo dõi riêng phần âm thanh còn chờ để giảm dần độ trễ đã tích lũy. Lệnh FLUSH khi tua đặt lại mức ở lần lấy mẫu tiếp theo. Phiên âm thanh mới bắt đầu từ mức 0. Các mức này chỉ áp dụng cho PCM và không cộng thêm vào mốc khởi động.
+
+### Phát bù khi mạng ổn định
+
+Chỉ chế độ **150 ms** cho phép phát nhanh tạm thời. Mỗi lần bộ giải mã báo số gói ALAC còn chờ, Receiver cộng thời lượng đó với lượng PCM trong bộ đệm tại thời điểm nhận báo cáo. Sau ít nhất 2 giây phát ổn định và hai báo cáo liên tiếp từ 185 ms trở lên, máy bắt đầu phát bù. Tốc độ tăng 2% khi tổng từ 215 ms trở lên, giảm còn 1% khi thấp hơn và trở về bình thường khi tổng còn tối đa 155 ms. Máy giữ dự phòng ít nhất 40 ms PCM sau mỗi khối phát bù.
+
+Nếu thiếu mẫu, có báo hiệu mạng chập chờn, số liệu quá 600 ms hoặc không đủ dự phòng, máy dừng phát bù và chờ ổn định lại. Khi tua, máy bỏ ước tính cũ. Hai kênh dùng chung vị trí nội suy, vì thế cao độ có thể tăng nhẹ trong lúc phát bù. Mốc điều khiển hàng đợi không phải số đo độ lệch giữa hình và tiếng.
 
 ## So sánh trên thiết bị
 
@@ -39,6 +45,8 @@ Giữ cùng cảnh, loa, Wi-Fi, độ phân giải và bitrate. Mỗi chế đ�
 | `mediaReady` | Giá trị 1 khi chế độ 150 ms hoặc 250 ms đã nhận đủ số gói mục tiêu tại lúc ghi nhận. |
 | `pcmLimitMs`, `bufferedEstimateMs` | Giới hạn PCM và tổng thời lượng PCM cùng mẫu hàng đợi ALAC gần nhất. Hai mốc đo có thể khác nhau. Cần video để xác định độ lệch hình và tiếng. |
 | `adaptiveLevel`, `boosts`, `rePrimeMs` | Mức hiện tại, số lần tăng mức từ lúc mở đầu ra và ngưỡng nạp lại. Riêng chế độ 150 ms. |
+| `controlQueueMs` | Tổng ALAC và PCM tại báo cáo điều khiển gần nhất. Khác với `bufferedEstimateMs` lấy PCM ở thời điểm ghi nhật ký. |
+| `catchupPct`, `recoveryStarts`, `recoveredMs` | Phần trăm tốc độ tăng thêm, số lần bắt đầu phát bù và tổng thời lượng đã rút ngắn từ khi mở đầu ra. Các bộ đếm cộng dồn qua lần tua và đặt lại khi mở đầu ra mới. |
 | `resendReplies`, `latePackets` | Phản hồi gửi lại và số gói đến sau khi đã đi qua vị trí của chúng, có thể gồm gói trùng. |
 
 ## Scope

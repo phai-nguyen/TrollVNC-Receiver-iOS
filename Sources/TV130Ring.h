@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "TV129PCM.h"
+#include "TV136Recovery.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -15,6 +16,7 @@ typedef struct {
     _Atomic(uint64_t) rendered, underruns, missing, priming;
     unsigned limit;  // immutable after the producer publishes the ring
     bool adaptive;   // immutable, enabled only in game150
+    TV136Recovery recovery;
     atomic_bool pressure;
     atomic_uint level, boosts; // only the consumer changes levels
     unsigned stable; // consumer only, counts successful playback frames
@@ -26,6 +28,7 @@ typedef struct {
 static inline void tv134InitRing(TV130Ring *q, bool game) {
     q->limit=game?TV134GameLimit:TV130Limit;
     q->adaptive=false; q->stable=0;
+    tv136Init(&q->recovery);
     atomic_init(&q->pressure,false);
     atomic_init(&q->level,0); atomic_init(&q->boosts,0);
     atomic_init(&q->head,0); atomic_init(&q->tail,0); atomic_init(&q->cutoff,0);
@@ -49,7 +52,7 @@ static inline unsigned tv135Limit(TV130Ring *q) {
 }
 // Render thread only. Adjust decode-ahead immediately. A higher refill
 // threshold is used only after a short read, never to pause good audio.
-static inline void tv135Adapt(TV130Ring *q,unsigned level,unsigned frames,bool starved) {
+static inline bool tv135Adapt(TV130Ring *q,unsigned level,unsigned frames,bool starved) {
     bool burst=atomic_exchange_explicit(&q->pressure,false,memory_order_relaxed);
     if(starved || burst) {
         q->stable=0;
@@ -61,6 +64,7 @@ static inline void tv135Adapt(TV130Ring *q,unsigned level,unsigned frames,bool s
         q->stable=0;
         atomic_store_explicit(&q->level,level-1,memory_order_relaxed);
     }
+    return burst || starved;
 }
 static inline unsigned tv130Queued(TV130Ring *q) {
     uint64_t r=atomic_load_explicit(&q->tail,memory_order_acquire);
@@ -68,9 +72,22 @@ static inline unsigned tv130Queued(TV130Ring *q) {
     uint64_t w=atomic_load_explicit(&q->head,memory_order_acquire);
     return (unsigned)(w-(r>cut?r:cut));
 }
+// Serial decoder output queue only. Take the PCM reading when the ALAC
+// report arrives, not when the UI periodically formats its log.
+static inline void tv136Backlog(TV130Ring *q,unsigned alacMs) {
+    if(!q->adaptive) return;
+    TV136Recovery *c=&q->recovery;
+    unsigned pcmMs=(tv130Queued(q)*10+220)/441;
+    uint32_t total=(alacMs>4000?4000:alacMs)+pcmMs;
+    uint64_t snapshot=((uint64_t)++c->serial<<32)|total;
+    atomic_store_explicit(&c->snapshot,snapshot,memory_order_release);
+}
 // Publish the boundary. Storage isn't reused until the render thread releases it.
 static inline void tv130Flush(TV130Ring *q) {
-    if(q->adaptive) atomic_store_explicit(&q->pressure,false,memory_order_relaxed);
+    if(q->adaptive) {
+        atomic_store_explicit(&q->pressure,false,memory_order_relaxed);
+        atomic_store_explicit(&q->recovery.snapshot,0,memory_order_release);
+    }
     atomic_store_explicit(&q->cutoff,atomic_load_explicit(&q->head,memory_order_relaxed),memory_order_release);
 }
 static inline bool tv130Push(TV130Ring *q,const int16_t *pcm,unsigned n,unsigned *peak) {
@@ -98,6 +115,7 @@ static inline unsigned tv130Pull(TV130Ring *q,float *l,float *r,unsigned n) {
         if(q->adaptive) {
             atomic_store_explicit(&q->level,0,memory_order_relaxed);
             q->stable=0;
+            tv136Reset(&q->recovery);
         }
         if(head<cut) head=cut;
     }
@@ -105,16 +123,23 @@ static inline unsigned tv130Pull(TV130Ring *q,float *l,float *r,unsigned n) {
     unsigned level=q->adaptive?atomic_load_explicit(&q->level,memory_order_relaxed):0;
     if(available>=TV130Prime*(1+level)) q->running=true;
     unsigned take=q->running?(available<n?available:n):0;
-    if(q->adaptive && q->running && n) tv135Adapt(q,level,take,take<n);
+    unsigned extra=0;
+    if(q->adaptive && q->running && n) {
+        bool pressure=tv135Adapt(q,level,take,take<n);
+        extra=tv136Extra(&q->recovery,take,available,pressure);
+    }
     unsigned pos=(unsigned)(read%TV130Capacity);
     unsigned first=take<TV130Capacity-pos?take:TV130Capacity-pos;
-    if(take) {
+    if(extra) {
+        tv136Stereo(l,r,q->left,q->right,TV130Capacity,pos,take,take+extra);
+        atomic_fetch_add_explicit(&q->recovery.saved,extra,memory_order_relaxed);
+    } else if(take) {
         memcpy(l,q->left+pos,first*sizeof(float));
         memcpy(r,q->right+pos,first*sizeof(float));
         memcpy(l+first,q->left,(take-first)*sizeof(float));
         memcpy(r+first,q->right,(take-first)*sizeof(float));
-        atomic_fetch_add_explicit(&q->rendered,take,memory_order_relaxed);
     }
+    if(take) atomic_fetch_add_explicit(&q->rendered,take,memory_order_relaxed);
     if(take<n) {
         memset(l+take,0,(n-take)*sizeof(float));
         memset(r+take,0,(n-take)*sizeof(float));
@@ -124,6 +149,6 @@ static inline unsigned tv130Pull(TV130Ring *q,float *l,float *r,unsigned n) {
             q->running=false;
         } else atomic_fetch_add_explicit(&q->priming,n,memory_order_relaxed);
     }
-    atomic_store_explicit(&q->tail,read+take,memory_order_release);
+    atomic_store_explicit(&q->tail,read+take+extra,memory_order_release);
     return take;
 }
