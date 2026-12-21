@@ -17,6 +17,8 @@ struct State {
     wake_packets: Option<usize>,
     resend_replies: u32,
     late: u32,
+    filled: u32,
+    retries: u32,
 }
 struct Shared {
     state: Mutex<State>,
@@ -48,6 +50,12 @@ impl Sender {
         let mut s = self.0.state.lock().unwrap();
         s.resend_replies = s.resend_replies.saturating_add(reply as u32);
         s.late = s.late.saturating_add(late as u32);
+    }
+    pub(super) fn repairs(&self, filled:u32, retries:u32) {
+        if filled == 0 && retries == 0 { return; }
+        let mut s = self.0.state.lock().unwrap();
+        s.filled = s.filled.saturating_add(filled);
+        s.retries = s.retries.saturating_add(retries);
     }
     pub(super) fn send(&self, cmd: Command) {
         let mut s = self.0.state.lock().unwrap();
@@ -91,6 +99,10 @@ impl Receiver {
         let s = self.0.state.lock().unwrap();
         (s.resend_replies,s.late)
     }
+    pub(super) fn repairs(&self) -> (u32,u32) {
+        let s = self.0.state.lock().unwrap();
+        (s.filled,s.retries)
+    }
     pub(super) fn stats(&self) -> (u32, u32, u32) {
         let s = self.0.state.lock().unwrap();
         (s.queue.len() as u32, s.drops, s.lost)
@@ -126,4 +138,11 @@ impl Receiver {
             s = self.0.ready.wait(s).unwrap();
         }
     }
+}
+
+// Trim only a run of synthetic loss placeholders, never a decoded packet.
+// Keep 3 placeholders for short gaps and at least 180 ms of *additional*
+// queued media. Playout must already be running. Host output is 44.1 kHz.
+pub(super) fn trim_loss(run:u32, started:bool, queued:u32, frames:u32) -> bool {
+    started && run > 3 && u64::from(queued)*u64::from(frames) >= 7938
 }

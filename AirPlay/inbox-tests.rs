@@ -124,3 +124,21 @@ mod game_start_tests {
         thread.join().unwrap();
     }
 }
+
+#[cfg(test)]
+mod game_repair_tests {
+    use super::inbox;
+    #[test]
+    fn trim_only_long_synthetic_runs_with_surplus_after_start() {
+        assert!(!inbox::trim_loss(49,false,70,352));
+        assert!(!inbox::trim_loss(3,true,100,352));
+        assert!(!inbox::trim_loss(4,true,22,352));
+        assert!(inbox::trim_loss(4,true,23,352));
+        let skipped = (1..=49).filter(|&i| inbox::trim_loss(i,true,49-i,352)).count();
+        assert_eq!(skipped,23);
+        let (tx,rx)=inbox::channel(2);
+        tx.repairs(7,1);
+        tx.repairs(1,0);
+        assert_eq!(rx.repairs(),(8,1));
+    }
+}

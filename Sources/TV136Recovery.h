@@ -13,12 +13,12 @@ typedef struct {
     atomic_uint speed, starts;
     uint32_t serial; // producer only
     uint64_t seen;   // remaining fields are mixer only
-    unsigned age, quiet, high, fraction;
+    unsigned age, quiet, high, severe, fraction;
 } TV136Recovery;
 
 static inline void tv136Reset(TV136Recovery *c) {
     c->seen=0;
-    c->quiet=c->high=c->fraction=0;
+    c->quiet=c->high=c->severe=c->fraction=0;
     c->age=TV136Expiry;
     atomic_store_explicit(&c->speed,0,memory_order_relaxed);
 }
@@ -49,9 +49,16 @@ static inline unsigned tv136Extra(TV136Recovery *c,unsigned n,unsigned available
         if(total>=185) {
             if(c->high<2) ++c->high;
         } else c->high=0;
+        if(total>=300) {
+            if(c->severe<2) ++c->severe;
+        } else c->severe=0;
         unsigned next=0;
         if(c->quiet>=TV136Quiet && (speed || c->high>=2) && total>155)
             next=total>=215 ? 2 : 1;
+        // Only sustained excess can enter the faster tier. Leave it
+        // promptly on a falling queue or too little decoded headroom.
+        if(next==2 && (c->severe>=2 || (speed==3 && total>=270)))
+            next=3;
         if(!speed && next) atomic_fetch_add_explicit(&c->starts,1,memory_order_relaxed);
         if(!next) c->fraction=0;
         speed=next;
@@ -60,6 +67,10 @@ static inline unsigned tv136Extra(TV136Recovery *c,unsigned n,unsigned available
         tv136Reset(c);
         c->seen=sample;
         return 0;
+    }
+    if(speed==3 && available<n+(3*n+99)/100+2646) { // reserve 60 ms
+        speed=2;
+        atomic_store_explicit(&c->speed,speed,memory_order_relaxed);
     }
     unsigned hundredths=c->fraction+n*speed;
     unsigned extra=hundredths/100;

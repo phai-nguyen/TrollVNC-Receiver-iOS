@@ -40,6 +40,7 @@ static inline NSString *tv134ModeName(TV134AudioMode mode) {
     unsigned _backlogMs, _packetDrops, _lost, _decodeErrors, _flushes;
     uint64_t _releaseAt;
     unsigned _replies, _late, _lostAtNetwork;
+    unsigned _gapFilled, _gapRetries, _trimSilenceFrames;
     unsigned _interface;
     DNSServiceRef _service; // main queue
     void (^_log)(NSString *);
@@ -105,7 +106,7 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
         // This block retains self until every Rust callback has finished.
         int err=tv129_run((uintptr_t)(__bridge void *)self,ntohl(own.s_addr),ntohl(peer.s_addr),device,self.audioPolicy,tv129Event);
         if (err && !atomic_load(&self->_ended)) {
-            self->_log([NSString stringWithFormat:@"v0.3.36 RAOP phase=listenerError code=%d",err]);
+            self->_log([NSString stringWithFormat:@"v0.3.37 RAOP phase=listenerError code=%d",err]);
             self->_state(@"Không mở được loa AirPlay · Xem nhật ký");
         }
         [self stop];
@@ -115,11 +116,11 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
 - (void)published:(DNSServiceErrorType)error {
     if (atomic_load(&_ended)) return;
     if (error) {
-        _log([NSString stringWithFormat:@"v0.3.36 RAOP phase=bonjourError code=%d",error]);
+        _log([NSString stringWithFormat:@"v0.3.37 RAOP phase=bonjourError code=%d",error]);
         _state(@"Lỗi tìm loa · Kiểm tra quyền Mạng cục bộ");
         [self stop];
     } else {
-        _log(@"v0.3.36 RAOP phase=published | Loa TrollVNC A14 đã sẵn sàng");
+        _log(@"v0.3.37 RAOP phase=published | Loa TrollVNC A14 đã sẵn sàng");
         _state(@"Chọn TrollVNC A14 trong ô phát nhạc trên A11");
     }
 }
@@ -208,7 +209,7 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
             if ([_engine startAndReturnError:&error]) {
                 _nextRetry=0;
                 _reportAt=tvLANNow(); _renderAt=_rendered;
-                _log([NSString stringWithFormat:@"v0.3.36 RAOP phase=output mode=pull route=%@ latencyMs=%.1f ioMs=%.1f hwHz=%.0f setupMs=%.1f pcmLimitMs=%.0f",
+                _log([NSString stringWithFormat:@"v0.3.37 RAOP phase=output mode=pull route=%@ latencyMs=%.1f ioMs=%.1f hwHz=%.0f setupMs=%.1f pcmLimitMs=%.0f",
                     session.currentRoute.outputs.firstObject.portType,session.outputLatency*1000,
                     session.IOBufferDuration*1000,session.sampleRate,(_reportAt-_setupAt)/1000.,storage->ring.limit/44.1]);
                 return YES;
@@ -217,7 +218,7 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
     }
     [self releaseOutput];
     _nextRetry=now+2000000;
-    _log([NSString stringWithFormat:@"v0.3.36 RAOP phase=outputError code=%ld",(long)error.code]);
+    _log([NSString stringWithFormat:@"v0.3.37 RAOP phase=outputError code=%ld",(long)error.code]);
     _state(@"Đã nhận tiếng · Chưa mở được loa");
     return NO;
 }
@@ -234,12 +235,13 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
         unsigned level=atomic_load(&q->level);
         TV136Recovery *c=&q->recovery;
         unsigned estimate=(uint32_t)atomic_load(&c->snapshot);
-        adaptation=[NSString stringWithFormat:@" adaptiveLevel=%u boosts=%u rePrimeMs=%.0f pcmLimitMs=%.0f controlQueueMs=%u catchupPct=%u recoveryStarts=%u recoveredMs=%.1f",
+        adaptation=[NSString stringWithFormat:@" adaptiveLevel=%u boosts=%u rePrimeMs=%.0f pcmLimitMs=%.0f controlQueueMs=%u catchupPct=%u recoveryStarts=%u recoveredMs=%.1f gapFilled=%u gapRetries=%u trimSilenceMs=%.1f",
             level,atomic_load(&q->boosts),(1+level)*TV130Prime/44.1,(q->limit+level*TV130Prime)/44.1,
-            estimate,atomic_load(&c->speed),atomic_load(&c->starts),atomic_load(&c->saved)/44.1];
+            estimate,atomic_load(&c->speed),atomic_load(&c->starts),atomic_load(&c->saved)/44.1,
+            _gapFilled,_gapRetries,_trimSilenceFrames/44.1];
     }
     double rate=_reportAt && now>_reportAt ? (rendered-_renderAt)*1000000./(now-_reportAt) : 0;
-    _log([NSString stringWithFormat:@"v0.3.36 RAOP phase=%@ pcmFrames=%llu renderedFrames=%llu renderRate=%.0f pcmQueueMs=%.1f alacQueueMs=%u underruns=%llu missingFrames=%llu primingFrames=%llu discardedPCM=%llu packetDrops=%u lostPackets=%u decodeErrors=%u flushes=%u peak=%u gain=%.3f stalls=%u resendReplies=%u latePackets=%u releaseToPullMs=%.1f releaseToSignalMs=%.1f bufferedEstimateMs=%.1f%@",
+    _log([NSString stringWithFormat:@"v0.3.37 RAOP phase=%@ pcmFrames=%llu renderedFrames=%llu renderRate=%.0f pcmQueueMs=%.1f alacQueueMs=%u underruns=%llu missingFrames=%llu primingFrames=%llu discardedPCM=%llu packetDrops=%u lostPackets=%u decodeErrors=%u flushes=%u peak=%u gain=%.3f stalls=%u resendReplies=%u latePackets=%u releaseToPullMs=%.1f releaseToSignalMs=%.1f bufferedEstimateMs=%.1f%@",
           phase,_pcm,rendered,rate,pcmMs,_backlogMs,underruns,missing,priming,
           _discarded,_packetDrops,_lost,_decodeErrors,_flushes,_peak,_gain,_timeouts,_replies,_late,
           tv132Since(observed.pull,_releaseAt),tv132Since(observed.signal,_releaseAt),pcmMs+_backlogMs,adaptation]);
@@ -270,8 +272,9 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
             _setupAt=now; _releaseAt=0; _replies=_late=_lostAtNetwork=0;
             _rendered=_underruns=_missing=_priming=_discarded=_reportAt=_renderAt=0;
             _backlogMs=_packetDrops=_lost=_decodeErrors=_flushes=0;
+            _gapFilled=_gapRetries=_trimSilenceFrames=0;
             _pcm=0; _peak=0; _timeouts=0;
-            _log([NSString stringWithFormat:@"v0.3.36 RAOP phase=setup codec=ALAC rate=%u channels=%u mode=%@",a,b,tv134ModeName(self.audioPolicy)]);
+            _log([NSString stringWithFormat:@"v0.3.37 RAOP phase=setup codec=ALAC rate=%u channels=%u mode=%@",a,b,tv134ModeName(self.audioPolicy)]);
             _state(@"AirPlay · Đã kết nối, chờ tiếng");
             // SETUP is delivered on the serial output queue. Warm only an
             // active game stream, never the listener or a VNC-only session.
@@ -307,6 +310,8 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
             }
             _replies=a; _late=b; _lostAtNetwork=_lost;
             break;
+        case 11: _gapFilled=a; _gapRetries=b; break;
+        case 12: _trimSilenceFrames=a; break;
         case 7: _backlogMs=a; _packetDrops=b; break;
         case 8: _lost=a; _decodeErrors=b; break;
         case 6:
@@ -360,7 +365,7 @@ static int32_t tv129Event(uintptr_t ctx,uint32_t kind,uint32_t a,uint32_t b,cons
             if (atomic_load(&self->_ended) || !self->_stream) return;
             self->_releaseAt=released;
             if (self->_storage) tv132Arm(&self->_storage->probe,released);
-            self->_log([NSString stringWithFormat:@"v0.3.36 RAOP phase=start %@ flushes=%u",note,self->_flushes]);
+            self->_log([NSString stringWithFormat:@"v0.3.37 RAOP phase=start %@ flushes=%u",note,self->_flushes]);
         });
     } else if (kind==4) {
         if (data && tv129Valid(len)) [self writePCM:(const int16_t *)data frames:(unsigned)(len/4)];

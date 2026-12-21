@@ -1,4 +1,4 @@
-# Receiver v0.3.36 · Bốn chế độ AirPlay
+# Receiver v0.3.37 · Bốn chế độ AirPlay
 
 Use Server V10.29.2 (also compatible with V10.29 and V10.29.1) on the sending phone. **Nhận AirPlay từ A11** is on by default. You can switch it off before connecting. The listener starts only after a compatible Wi-Fi session passes VNC password authentication. Keep Receiver in the foreground. In the A11 Control Center's **Now Playing** panel select **TrollVNC A14** as the only speaker. To revert, select iPhone. Do not start screen mirroring or a ReplayKit broadcast.
 
@@ -12,6 +12,14 @@ Khi mở ứng dụng, **Nhận AirPlay từ A11** đã bật sẵn. Trong **Cà
 - **150 ms** dành cho thử nghiệm chơi game. Với 352 khung mỗi gói ở 44,1 kHz, A14 nạp trước 7 gói (khoảng 56 ms). Receiver chuyển PCM khi đủ tổng cộng 19 gói theo thứ tự hoặc đến mốc 150 ms tính từ gói đầu, tùy điều kiện nào đến trước. Nếu khi đó chưa đủ 7 gói, Receiver chờ nạp đủ. Đây là mốc khởi động. Đo thời gian tiếng đi sau hình bằng video trên thiết bị.
 - Ba chế độ thử không đợi lịch phát do A11 yêu cầu. Tiếng có thể đi trước hình khi xem video. Nếu máy gửi chưa có mốc đồng bộ, chế độ mặc định có thể phát sớm hơn. Đổi về **Đồng bộ** khi tiếng lệch hoặc hay ngắt.
 - Khi thiếu gói, ngưỡng bỏ qua được tính theo số khung mỗi gói, tối đa 128 gói. Với 352 khung ở 44,1 kHz, ngưỡng là 43 gói ở 450 ms, 18 gói ở 250 ms và 10 gói ở 150 ms. Ngưỡng thấp hơn làm giảm thời gian chờ gói gửi lại và có thể làm tiếng ngắt khi Wi-Fi yếu. Cả ba chế độ giữ nguyên đường truyền hình và cảm ứng.
+
+## Khôi phục gói ở 150 ms
+
+Với chế độ 150 ms, A14 yêu cầu gửi lại ngay khi phát hiện khoảng trống trong dãy số thứ tự. Mỗi lượt gửi tối đa 4 yêu cầu, mỗi yêu cầu tối đa 16 gói liên tiếp. Gói còn thiếu được yêu cầu lại thêm một lần sau ít nhất 24 ms. Gói đến đúng thứ tự không phải chờ.
+
+A14 theo dõi tối đa 64 vị trí phía sau gói mới nhất. Trong phạm vi này, máy chỉ bỏ qua gói thiếu khi đã chờ ít nhất 40 ms và đạt ngưỡng bỏ qua, hoặc khi chạm hạn 64 ms. Máy kiểm tra lúc nhận gói và theo nhịp 10 ms. Khi tua, máy xóa các yêu cầu đang chờ. Gói đến sau khi đã phát qua vị trí đó vẫn được tính vào `latePackets`.
+
+Nếu không khôi phục được một chuỗi gói, sau khi bắt đầu phát máy giữ ba gói im lặng đầu tiên. Từ gói thứ tư, chỉ lược phần im lặng do mất gói khi phía sau còn ít nhất 180 ms dữ liệu trong hàng đợi giải mã. Máy không cắt các gói âm thanh đã nhận, kể cả khi nội dung là khoảng lặng.
 
 ## Bộ đệm tự điều chỉnh ở 150 ms
 
@@ -27,7 +35,7 @@ Khi còn âm thanh, bộ trộn tiếp tục phát bình thường, cho phép gi
 
 ### Phát bù khi mạng ổn định
 
-Chỉ chế độ **150 ms** cho phép phát nhanh tạm thời. Mỗi lần bộ giải mã báo số gói ALAC còn chờ, Receiver cộng thời lượng đó với lượng PCM trong bộ đệm tại thời điểm nhận báo cáo. Sau ít nhất 2 giây phát ổn định và hai báo cáo liên tiếp từ 185 ms trở lên, máy bắt đầu phát bù. Tốc độ tăng 2% khi tổng từ 215 ms trở lên, giảm còn 1% khi thấp hơn và trở về bình thường khi tổng còn tối đa 155 ms. Máy giữ dự phòng ít nhất 40 ms PCM sau mỗi khối phát bù.
+Chỉ chế độ **150 ms** cho phép phát nhanh tạm thời. Mỗi lần bộ giải mã báo số gói ALAC còn chờ, Receiver cộng thời lượng đó với lượng PCM trong bộ đệm tại thời điểm nhận báo cáo. Sau ít nhất 2 giây phát ổn định và hai báo cáo liên tiếp từ 185 ms trở lên, máy bắt đầu phát bù. Tốc độ tăng 2% khi tổng từ 215 ms trở lên, giảm còn 1% khi thấp hơn và trở về bình thường khi tổng còn tối đa 155 ms. Máy giữ dự phòng ít nhất 40 ms PCM sau mỗi khối phát bù. Sau hai báo cáo liên tiếp từ 300 ms trở lên, máy có thể tăng tốc 3% nếu vẫn còn ít nhất 60 ms PCM dự phòng. Khi tổng xuống dưới 270 ms hoặc không còn đủ dự phòng cho mức 3%, máy giảm tốc.
 
 Nếu thiếu mẫu, có báo hiệu mạng chập chờn, số liệu quá 600 ms hoặc không đủ dự phòng, máy dừng phát bù và chờ ổn định lại. Khi tua, máy bỏ ước tính cũ. Hai kênh dùng chung vị trí nội suy, vì thế cao độ có thể tăng nhẹ trong lúc phát bù. Mốc điều khiển hàng đợi không phải số đo độ lệch giữa hình và tiếng.
 
@@ -47,6 +55,9 @@ Giữ cùng cảnh, loa, Wi-Fi, độ phân giải và bitrate. Mỗi chế đ�
 | `adaptiveLevel`, `boosts`, `rePrimeMs` | Mức hiện tại, số lần tăng mức từ lúc mở đầu ra và ngưỡng nạp lại. Riêng chế độ 150 ms. |
 | `controlQueueMs` | Tổng ALAC và PCM tại báo cáo điều khiển gần nhất. Khác với `bufferedEstimateMs` lấy PCM ở thời điểm ghi nhật ký. |
 | `catchupPct`, `recoveryStarts`, `recoveredMs` | Phần trăm tốc độ tăng thêm, số lần bắt đầu phát bù và tổng thời lượng đã rút ngắn từ khi mở đầu ra. Các bộ đếm cộng dồn qua lần tua và đặt lại khi mở đầu ra mới. |
+| `gapFilled` | Số vị trí thiếu đã được điền và chuyển sang bộ giải mã kịp thời. Bao gồm cả gói tự đến muộn và gói được gửi lại. |
+| `gapRetries` | Số vị trí được lên lịch yêu cầu lần thứ hai. Một yêu cầu có thể chứa nhiều vị trí. |
+| `trimSilenceMs` | Tổng thời lượng im lặng nhân tạo đã lược khi hàng đợi dư, tính bằng mili giây. |
 | `resendReplies`, `latePackets` | Phản hồi gửi lại và số gói đến sau khi đã đi qua vị trí của chúng, có thể gồm gói trùng. |
 
 ## Scope

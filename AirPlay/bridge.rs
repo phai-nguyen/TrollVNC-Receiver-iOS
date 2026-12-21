@@ -26,6 +26,10 @@ impl AudioSink for Host {
     fn network_report(&mut self, replies: u32, late: u32) {
         self.signal(10, replies, late);
     }
+    fn repair_report(&mut self, filled:u32, retries:u32, trimmed:u32) {
+        self.signal(11,filled,retries);
+        self.signal(12,trimmed,0);
+    }
     fn write(&mut self, pcm: &[i16]) {
         // Split the initial prebuffer into bounded writes. Only this dedicated
         // player thread waits for hardware. RTSP and RFB never wait on PCM.

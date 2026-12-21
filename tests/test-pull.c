@@ -211,8 +211,9 @@ static unsigned backlogTrace(unsigned extraPackets, bool game150, unsigned burst
         uint64_t start=ring.tail;
         assert(tv130Pull(&ring,l,r,n)==n);
         unsigned used=(unsigned)(ring.tail-start);
-        assert(used>=n && used<=n+(2*n+99)/100);
-        assert(ring.recovery.speed<=2);
+        assert(used>=n && used<=n+(3*n+99)/100);
+        assert(ring.recovery.speed<=3);
+        if(ring.recovery.speed==3) assert(tv130Queued(&ring)>=2646);
         if(ring.recovery.speed>peak) peak=ring.recovery.speed;
         // Exercise wraps and stereo alignment on the interpolating path.
         for(unsigned j=0;j<n;++j) {
@@ -230,7 +231,7 @@ static unsigned backlogTrace(unsigned extraPackets, bool game150, unsigned burst
     assert(!ring.underruns && !ring.recovery.speed);
     unsigned remaining=(unsigned)(((19+extraPackets)*352ULL+output-consumed)*1000/44100);
     if(!game150 || !extraPackets) assert(!peak && !ring.recovery.saved && !ring.recovery.starts);
-    else assert(peak==2 && ring.recovery.starts && remaining>=125 && remaining<=185);
+    else assert(peak==(extraPackets>=23 ? 3u : 2u) && ring.recovery.starts && remaining>=125 && remaining<=185);
     printf("PASS adaptive=%u burst=%u initial=%.1f ms final=%u ms recovered=%.1f ms underruns=0\n",
            (unsigned)game150,burst,(19+extraPackets)*352/44.1,remaining,ring.recovery.saved/44.1);
     return remaining;
@@ -244,6 +245,7 @@ static void runRecovery(unsigned ms, unsigned chunks, bool report) {
 }
 static void recovery(void) {
     backlogTrace(0,true,1);
+    backlogTrace(13,true,1);
     backlogTrace(23,true,1);
     backlogTrace(23,true,4);
     backlogTrace(23,false,1);
@@ -253,23 +255,33 @@ static void recovery(void) {
     runRecovery(230,19,true);
     assert(!ring.recovery.starts); // one observation is insufficient
     runRecovery(230,40,true);
-    assert(ring.recovery.speed==2 && ring.recovery.saved);
+    assert(ring.recovery.speed==3 && ring.recovery.saved);
+    runRecovery(190,1,true);
+    assert(ring.recovery.speed==3); // falling through 290 ms
+    runRecovery(155,1,true);
+    assert(ring.recovery.speed==2);
+    runRecovery(230,1,true);
+    assert(ring.recovery.speed==2); // isolated excursion
+    runRecovery(230,1,true);
+    assert(ring.recovery.speed==3);
+    assert(tv136Extra(&ring.recovery,441,3000,false)<=9);
+    assert(ring.recovery.speed==2); // has 40 ms but lacks 60 ms of reserve
     runRecovery(0,80,false); // stale estimates cannot drain PCM
     assert(!ring.recovery.speed);
     runRecovery(230,240,true);
-    assert(ring.recovery.speed==2);
+    assert(ring.recovery.speed==3);
     tv135Network(&ring,0,0,1);
     runRecovery(230,1,true);
     assert(!ring.recovery.speed);
     runRecovery(230,150,true);
     assert(!ring.recovery.speed);
     runRecovery(230,90,true);
-    assert(ring.recovery.speed==2);
+    assert(ring.recovery.speed==3);
     tv130Flush(&ring);
     assert(!tv130Pull(&ring,l,r,441));
     assert(!ring.recovery.speed && !ring.recovery.snapshot);
     runRecovery(230,240,true);
-    assert(ring.recovery.speed==2);
+    assert(ring.recovery.speed==3);
     unsigned left=tv130Queued(&ring);
     while(left>3000) {
         assert(tv130Pull(&ring,l,r,941)==941);

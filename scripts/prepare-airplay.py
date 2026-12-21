@@ -135,3 +135,88 @@ edit('src/player.rs','                    debug!("player: dropping undecodable',
 edit('src/player.rs','    debug!("player: stopped, {decoded_packets} packets played");','    report(sink.as_mut(), errors);\n    debug!("player: stopped, {decoded_packets} packets played");')
 with (root/'src/player.rs').open('a') as out:
     out.write("\n"+Path('AirPlay/inbox-tests.rs').read_text())
+
+# game150 owns a per-hole repair clock. Leave the upstream lead-based
+# pop_ready path intact for sync, fast450, game250 and observer-only flows.
+shutil.copyfile("AirPlay/repair.rs",root/"src/repair.rs")
+edit('src/lib.rs','mod latency;', 'mod latency;\nmod repair;')
+edit('src/jitter.rs','    pub fn pop_ready(&mut self) -> Vec<Delivery> {','''    pub fn pop_ready(&mut self) -> Vec<Delivery> {
+        self.pop_when(|highest,next,lead| seq_diff(highest,next) >= lead as i32)
+    }
+
+    pub(crate) fn pop_when(&mut self, skip: impl Fn(u16,u16,usize) -> bool) -> Vec<Delivery> {''')
+edit('src/jitter.rs','} else if seq_diff(highest, next) >= self.max_lead as i32 {',
+     '} else if skip(highest, next, self.max_lead) {')
+edit('src/player.rs','pub struct PlayerSender {','pub struct PlayerSender {\n    pub(crate) repair: bool,')
+edit('src/player.rs','pub struct Player {','pub struct Player {\n    repair: bool,')
+edit('src/player.rs','        let thread_stop = stop.clone();',
+     '        let repair = sink.start_mode() == crate::latency::ADAPTIVE;\n        let thread_stop = stop.clone();')
+edit('src/player.rs','        Player {\n            tx:', '        Player {\n            repair,\n            tx:')
+edit('src/player.rs','        PlayerSender {\n            tx:', '        PlayerSender {\n            repair: self.repair,\n            tx:')
+edit('src/player.rs','impl PlayerSender {','''impl PlayerSender {
+    pub(crate) fn repairs(&self, filled:u32, retries:u32) { self.tx.repairs(filled, retries); }''')
+edit('src/session.rs','    let mut resend = ResendTracker::default();','''    let mut resend = ResendTracker::default();
+    let mut repair = player.as_ref().is_some_and(|p| p.repair).then(crate::repair::Repair::default);''')
+edit('src/session.rs','    let mut service = tokio::time::interval(SERVICE_INTERVAL);',
+     '''    let interval = if repair.is_some() { Duration::from_millis(10) } else { SERVICE_INTERVAL };
+    let mut service = tokio::time::interval(interval);''')
+drain='                drain_deliveries(&mut jitter, &player, &observer, anchor, frames_per_packet);'
+edit('src/session.rs',drain,'',3)
+edit('src/session.rs','                request_resends(&jitter, &mut resend, &control, client_control).await;',
+     '''                if repair.is_none() {
+                    drain_deliveries(jitter.pop_ready(), &player, &observer, anchor, frames_per_packet);
+                    request_resends(&jitter, &mut resend, &control, client_control).await;
+                    continue;
+                }''')
+edit('src/session.rs','                resend.clear();','''                resend.clear();
+                if let Some(window) = &mut repair { window.clear(); }''')
+edit('src/session.rs','''                    player.flush();
+                }
+            }
+        }
+    }
+}''','''                    player.flush();
+                }
+                continue;
+            }
+        }
+        if let Some(window) = &mut repair {
+            let batch = window.poll(&mut jitter,Instant::now());
+            if let Some(p) = &player { p.repairs(batch.filled,batch.retries); }
+            drain_deliveries(batch.deliveries, &player, &observer, anchor, frames_per_packet);
+            for (first,count) in batch.requests {
+                let req = rtp::resend_request(first,count);
+                if let Err(e) = control.send_to(&req,client_control).await {
+                    debug!("audio: resend request for seq={first} failed: {e}");
+                }
+            }
+        } else {
+            drain_deliveries(jitter.pop_ready(), &player, &observer, anchor, frames_per_packet);
+        }
+    }
+}''')
+edit('src/session.rs','fn drain_deliveries(\n    jitter: &mut JitterBuffer,',
+     'fn drain_deliveries(\n    deliveries: Vec<Delivery>,')
+edit('src/session.rs','    for delivery in jitter.pop_ready() {','    for delivery in deliveries {')
+edit('src/sink.rs','    fn network_report(&mut self, _replies:u32, _late:u32) {}','''    fn network_report(&mut self, _replies:u32, _late:u32) {}
+    fn repair_report(&mut self, _filled:u32, _retries:u32, _trimmed:u32) {}''')
+edit('src/player.rs','    let report=|sink: &mut dyn AudioSink, errors| {','''    let adaptive = sink.start_mode() == crate::latency::ADAPTIVE;
+    let mut loss_run=0u32;
+    let mut trimmed=0u32;
+    let report=|sink: &mut dyn AudioSink, errors, trimmed| {''')
+edit('src/player.rs','        sink.network_report(replies,late);','''        if adaptive {
+            let (filled,retries)=rx.repairs();
+            sink.repair_report(filled,retries,trimmed);
+        }
+        sink.network_report(replies,late);''')
+edit('src/player.rs','report(sink.as_mut(),errors);','report(sink.as_mut(),errors,trimmed);')
+edit('src/player.rs','report(sink.as_mut(), errors);','report(sink.as_mut(),errors,trimmed);')
+edit('src/player.rs','                let pcm = match decoder.decode(&packet) {','''                loss_run=0;
+                let pcm = match decoder.decode(&packet) {''')
+edit('src/player.rs','                playout.feed(ts, &silence_frame, sink.as_mut(), &rx);','''                loss_run=loss_run.saturating_add(1);
+                if adaptive && inbox::trim_loss(loss_run,playout.started,rx.stats().0,rx.frames()) {
+                    trimmed=trimmed.saturating_add(rx.frames());
+                } else {
+                    playout.feed(ts, &silence_frame, sink.as_mut(), &rx);
+                }''')
+edit('src/player.rs','                playout.reset();','                loss_run=0;\n                playout.reset();')
