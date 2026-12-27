@@ -3,6 +3,7 @@
 #define TV116_LATEST_FRAME_H
 #include <stdbool.h>
 #include <stdint.h>
+#include "TV139Flight.h"
 
 // Copy the measurements with the decoded image. A scheduled block may
 // present a later image than the one which originally scheduled it.
@@ -11,6 +12,9 @@ typedef struct {
     uint32_t seq, bytes;
     double headerGapMs, bodyMs, receiveGapMs, completeAt;
     double prepareMs, decodeMs, postReadMs;
+    TV139Flight flight;
+    uint64_t headerUs139;
+    int qp139;
 } TV126Trace;
 
 static inline bool tv126Sample(TV126Trace t,double submitGapMs,double pendingMs,bool submitted) {

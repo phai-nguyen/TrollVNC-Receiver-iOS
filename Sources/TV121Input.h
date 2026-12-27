@@ -20,12 +20,15 @@ typedef struct {
     bool pressed;
     bool motion;
     TVMTFrame contacts;
+    double firstMotionAt;
 } TV121Event;
 typedef struct {
     TV121Event events[TV121Capacity];
     unsigned count, merged, overflows;
     bool pressed;
     uint8_t touchMask;
+    TVMTFrame origin139;
+    double first139;
 } TV121Input;
 
 // Merge movement only within a stable set of fingers. A partial lift must
@@ -49,7 +52,17 @@ static inline void tvmtEnqueue(TV121Input *q, TVMTFrame f, double at) {
         kind=f.mask?TV121Down:TV121Up;
         motion=false;
     }
-    q->events[q->count++]=(TV121Event){.at=at,.kind=kind,.pressed=f.mask!=0,.motion=motion,.contacts=f};
+    // Preserve the first changed coordinate's queue timestamp across merging.
+    if (!motion || f.cancel) {
+        q->first139=0;
+        q->origin139=f;
+        if (!f.mask) memset(&q->origin139,0,sizeof(q->origin139));
+    } else if (!q->first139) {
+        for (int i=0;i<TVMTCount;++i)
+            if (tvmtPhase(&q->origin139,&f,i)==TVMTMove) q->first139=at;
+    }
+    q->events[q->count++]=(TV121Event){.at=at,.kind=kind,.pressed=f.mask!=0,
+        .motion=motion,.contacts=f,.firstMotionAt=q->first139};
     q->pressed=f.mask!=0;
     q->touchMask=f.mask;
 }
