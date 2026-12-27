@@ -1,7 +1,7 @@
 name: Build Receiver IPA
 on:
   push:
-    branches: [main, ci/v0.3.39-exit-button]
+    branches: [main, ci/v0.3.39-exit-button, ci/v0.3.39-exit-button-intel]
   workflow_dispatch:
     inputs:
       use_rust_cache:
@@ -85,7 +85,7 @@ jobs:
           echo "- Kiểm thử AirPlay trên Linux · ${SECONDS} giây chạy Cargo · Cache Rust $cache" >> "$GITHUB_STEP_SUMMARY"
   build:
     needs: [test-request, test-airplay]
-    runs-on: macos-15
+    runs-on: ${{ github.ref == 'refs/heads/ci/v0.3.39-exit-button-intel' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
