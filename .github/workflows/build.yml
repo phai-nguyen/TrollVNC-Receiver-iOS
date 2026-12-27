@@ -1,7 +1,7 @@
 name: Build Receiver IPA
 on:
   push:
-    branches: [main, ci/v0.3.40-motion]
+    branches: [main, ci/v0.3.41-idle]
   workflow_dispatch:
     inputs:
       use_rust_cache:
@@ -39,6 +39,8 @@ jobs:
             -I "$RUNNER_TEMP/host/include" tests/test-rfb-request-wire.c Sources/TV108RFBRead.c \
             "$RUNNER_TEMP/host/libvncclient.a" -lm -o "$RUNNER_TEMP/test-wire"
           timeout 15 "$RUNNER_TEMP/test-wire"
+          clang -Wall -Wextra -Werror -pthread -I VNCSource/include -I "$RUNNER_TEMP/host/include" tests/test-idle.c "$RUNNER_TEMP/host/libvncclient.a" -lm -o "$RUNNER_TEMP/test-idle"
+          timeout 10 "$RUNNER_TEMP/test-idle"
       - name: Check LAN throughput, timeouts and fragmented transfers
         run: |
           clang -std=c11 -O2 -Wall -Wextra -Werror -pthread -ISources tests/test-lan.c -o "$RUNNER_TEMP/test-lan"
@@ -179,22 +181,24 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/TrollVNCReceiver.app Payload/
           app=Payload/TrollVNCReceiver.app
           plutil -lint "$app/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "0.3.40"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "50"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "0.3.41"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "51"
           test -s "$app/Assets.car"
           test -s "$app/NOTICE.txt"
+          grep -aq "phase=closed140" "$app/TrollVNCReceiver"
+          grep -aq "age140Us=" "$app/TrollVNCReceiver"
           test "$(/usr/libexec/PlistBuddy -c 'Print :NSBonjourServices:0' "$app/Info.plist")" = "_raop._tcp"
           icon_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist")"
           test "$icon_name" = AppIcon
           echo "Compiled app icon: $icon_name"
           file "$app/TrollVNCReceiver"
           xcrun lipo "$app/TrollVNCReceiver" -verify_arch arm64
-          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.40.ipa
-          unzip -tq artifacts/TrollVNC-Receiver-v0.3.40.ipa
+          ditto -c -k --keepParent Payload artifacts/TrollVNC-Receiver-v0.3.41.ipa
+          unzip -tq artifacts/TrollVNC-Receiver-v0.3.41.ipa
           shasum -a 256 artifacts/*.ipa | tee diagnostics/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TrollVNC-Receiver-v0.3.40
+          name: TrollVNC-Receiver-v0.3.41
           path: artifacts/*.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

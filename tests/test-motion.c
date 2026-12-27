@@ -49,5 +49,5 @@ int main(void) {
         int qp=tv139ReadQP(&qc,bad,i%sizeof(bad));
         assert(qp>=-1 && qp<=51);
     }
-    puts("PASS Receiver V0.3.40 first move, merged moves, tap, multi, cancel, rotation, idle cutoff, bounded QP reader");
+    puts("PASS Receiver V0.3.41 first move, merged moves, tap, multi, cancel, rotation, idle cutoff, bounded QP reader");
 }

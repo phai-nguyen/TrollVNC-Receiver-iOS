@@ -1,6 +1,6 @@
 --- a/include/rfb/rfbclient.h
 +++ b/include/rfb/rfbclient.h
-@@ -489,6 +489,18 @@ typedef struct _rfbClient {
+@@ -489,6 +489,20 @@ typedef struct _rfbClient {
 
          /* flag to indicate wheter updateRect is managed by lib or user */
          rfbBool isUpdateRectManagedByLib;
@@ -14,6 +14,8 @@
 +        rfbBool tv122Offered, tv122Tagged, tv122Confirmed;
 +        rfbBool tv124Offered, tv124Tagged, tv124Active;
 +        uint32_t tv124Last;
++        rfbBool tv140Offered;
++        uint32_t tv140Seen;
 +        uint32_t tv118Sent, tv118Ack, tv118ServiceUs;
 +        uint64_t tv118StartUs[2], tv118FinishUs[2], tv118HeaderUs;
  } rfbClient;
@@ -21,17 +23,18 @@
  /* cursor.c */
 --- a/src/libvncclient/rfbclient.c
 +++ b/src/libvncclient/rfbclient.c
-@@ -1280,6 +1280,9 @@ SetFormatAndEncodings(rfbClient* client)
+@@ -1280,6 +1280,10 @@ SetFormatAndEncodings(rfbClient* client)
    se->type = rfbSetEncodings;
    se->pad = 0;
    se->nEncodings = 0;
++  client->tv140Offered = FALSE;
 +  client->tv118Offered = FALSE;
 +  client->tv124Offered = client->tv124Tagged = client->tv124Active = FALSE;
 +  client->tv122Offered = client->tv122Tagged = client->tv122Confirmed = FALSE;
 
    if (client->appData.encodingsString) {
      const char *encStr = client->appData.encodingsString;
-@@ -1293,7 +1296,21 @@ SetFormatAndEncodings(rfbClient* client)
+@@ -1293,7 +1297,25 @@ SetFormatAndEncodings(rfbClient* client)
  	encStrLen = strlen(encStr);
        }
 
@@ -50,11 +53,15 @@
 +                 client->tv122Offered && se->nEncodings == 3) {
 +        encs[se->nEncodings++] = rfbClientSwap32IfLE(0xd4505331u);
 +        client->tv124Offered = TRUE;
++      } else if (encStrLen == 4 && strncasecmp(encStr,"tvi1",4) == 0 &&
++                 client->tv124Offered && se->nEncodings == 4) {
++        encs[se->nEncodings++] = rfbClientSwap32IfLE(0xd4494431u);
++        client->tv140Offered = TRUE;
 +      } else if (strncasecmp(encStr,"raw",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingRaw);
        } else if (strncasecmp(encStr,"copyrect",encStrLen) == 0) {
  	encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingCopyRect);
-@@ -1424,7 +1441,9 @@ SetFormatAndEncodings(rfbClient* client)
+@@ -1424,7 +1446,9 @@ SetFormatAndEncodings(rfbClient* client)
    /* New Frame Buffer Size */
    if (se->nEncodings < MAX_ENCODINGS && client->canHandleNewFBSize)
      encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingNewFBSize);
@@ -65,7 +72,7 @@
      encs[se->nEncodings++] = rfbClientSwap32IfLE(rfbEncodingExtDesktopSize);
 
    /* Last Rect */
-@@ -1485,6 +1504,13 @@ SendIncrementalFramebufferUpdateRequest(rfbClient* client)
+@@ -1485,6 +1509,13 @@ SendIncrementalFramebufferUpdateRequest(rfbClient* client)
  }
 
 
@@ -79,7 +86,7 @@
  /*
   * SendFramebufferUpdateRequest.
   */
-@@ -1508,8 +1534,15 @@ SendFramebufferUpdateRequest(rfbClient* client, int x, int y, int w, int h, rfbB
+@@ -1508,8 +1539,15 @@ SendFramebufferUpdateRequest(rfbClient* client, int x, int y, int w, int h, rfbB
    fur.w = rfbClientSwap16IfLE(w);
    fur.h = rfbClientSwap16IfLE(h);
 
@@ -95,7 +102,19 @@
 
    return TRUE;
  }
-@@ -2094,12 +2127,17 @@ HandleRFBServerMessage(rfbClient* client)
+@@ -2053,6 +2091,11 @@ HandleRFBServerMessage(rfbClient* client)
+
+   switch (msg.type) {
+
++  case 217: /* TVI1: one byte only. No framebuffer, clipboard, sound or reply. */
++    if (!client->tv140Offered || !client->tv124Offered) return FALSE;
++    ++client->tv140Seen;
++    return TRUE;
++
+   case rfbSetColourMapEntries:
+   {
+     /* TODO:
+@@ -2094,12 +2137,17 @@ HandleRFBServerMessage(rfbClient* client)
        return FALSE;
 
      msg.fu.nRects = rfbClientSwap16IfLE(msg.fu.nRects);
@@ -113,7 +132,7 @@
        if (rect.encoding == rfbEncodingLastRect)
  	break;
 
-@@ -2109,6 +2147,22 @@ HandleRFBServerMessage(rfbClient* client)
+@@ -2109,6 +2157,22 @@ HandleRFBServerMessage(rfbClient* client)
        rect.r.h = rfbClientSwap16IfLE(rect.r.h);
 
 
@@ -136,7 +155,7 @@
        if (rect.encoding == rfbEncodingXCursor ||
  	  rect.encoding == rfbEncodingRichCursor) {
 
-@@ -2138,11 +2192,24 @@ HandleRFBServerMessage(rfbClient* client)
+@@ -2138,11 +2202,24 @@ HandleRFBServerMessage(rfbClient* client)
        }
 
        if (rect.encoding == rfbEncodingNewFBSize) {
@@ -166,7 +185,7 @@
        }
 
        if (rect.encoding == rfbEncodingExtDesktopSize) {
-@@ -2561,7 +2628,11 @@ HandleRFBServerMessage(rfbClient* client)
+@@ -2561,7 +2638,11 @@ HandleRFBServerMessage(rfbClient* client)
        client->GotFrameBufferUpdate(client, rect.r.x, rect.r.y, rect.r.w, rect.r.h);
      }
 
