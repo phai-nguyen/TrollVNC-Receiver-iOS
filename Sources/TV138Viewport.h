@@ -27,3 +27,20 @@ static inline TV138Layout tv138Layout(TV138Axis axis, double w, double h,
     }
     return (TV138Layout){w,h,right,bottom,0};
 }
+
+// Only the exit button can use the outer corner of a black bar. Move just
+// far enough to clear the picture, leaving room for the rounded screen edge.
+// Coordinates are in the stage after any fallback quarter turn.
+static inline TV131Rect tv139Button(TV138Layout stage, bool full, int rw, int rh) {
+    const double side = 44, gap = 8, edge = 16;
+    TV131Rect b = {stage.width-stage.right-gap-side, stage.height-stage.bottom-gap-side, side, side};
+    if (!full || rw<=0 || rh<=0) return b;
+    TV131Rect image = tv131Fit(stage.width, stage.height, rw, rh);
+    const double below = image.y + image.height + gap;
+    const double beside = image.x + image.width + gap;
+    if (below > b.y && below + side + edge <= stage.height)
+        b.y = below;
+    else if (beside > b.x && beside + side + edge <= stage.width)
+        b.x = beside;
+    return b;
+}

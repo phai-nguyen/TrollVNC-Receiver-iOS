@@ -26,7 +26,48 @@ static void check(TV138Axis axis, double w, double h, int turn,
         assert(tv131Pixel(v,fit.y,fit.height,rh)==(i&2 ? rh-1 : 0));
     }
 }
+static void checkExit(double w, double h, int rw, int rh, bool left) {
+    TV138Layout stage = tv138Layout(tv138Axis(true,rw,rh), w,h,
+        w<h ? 47 : 0, w<h ? 34 : 21, w<h ? 0 : 47, w<h ? 0 : 47, left);
+    TV131Rect image = tv131Fit(stage.width,stage.height,rw,rh);
+    TV131Rect exit = tv139Button(stage,true,rw,rh);
+    assert(exit.width==44 && exit.height==44);
+    assert(exit.x>=0 && exit.y>=0);
+    assert(exit.x+exit.width<=stage.width && exit.y+exit.height<=stage.height);
+    if (rw<rh) {
+        assert(exit.x==stage.width-stage.right-52);
+        assert(exit.y>=image.y+image.height+8);
+        assert(exit.y+44<=stage.height-16);
+    } else {
+        assert(exit.y==stage.height-stage.bottom-52);
+        assert(exit.x>=image.x+image.width+8);
+        assert(exit.x+44<=stage.width-16);
+    }
+}
+static void testButton(void) {
+    const int sizes[][2]={{428,926},{390,844},{375,812},{414,896},{430,932}};
+    for (unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++) {
+        for(int turn=0;turn<2;turn++) {
+            double w=sizes[i][turn], h=sizes[i][1-turn];
+            checkExit(w,h,1244,2212,false);
+            checkExit(w,h,1242,2208,true);
+            checkExit(w,h,2208,1242,false);
+            checkExit(w,h,2212,1244,true);
+        }
+    }
+    TV138Layout p=tv138Layout(TV138Portrait,428,926,47,34,0,0,false);
+    TV131Rect normal=tv139Button(p,false,1244,2212);
+    assert(normal.x==376 && normal.y==840);
+    assert(tv139Button(p,true,1244,2212).y>normal.y);
+    assert(tv139Button(p,true,0,0).y==normal.y);
+    // On a 16:9 display without bars, preserve the prior safe-area anchor.
+    TV138Layout exact=tv138Layout(TV138Landscape,736,414,0,0,0,0,false);
+    TV131Rect b=tv139Button(exact,true,2208,1242);
+    assert(b.x==684 && b.y==362);
+    puts("PASS 44pt exit button, A11 aspect-fit margins, normal mode and fallback rotations");
+}
 int main(void) {
+    testButton();
     assert(tv138Axis(false,2208,1242)==TV138Free);
     assert(tv138Axis(true,0,0)==TV138Free);
     assert(tv138Axis(true,100,100)==TV138Free);
